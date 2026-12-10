@@ -211,7 +211,7 @@ fn load_image_bytes(c: &CodeSpec, base_dir: &Path) -> Result<Vec<u8>> {
     let data = std::fs::read(&p).with_context(|| format!("reading image {}", p.display()))?;
     let func = c.function.context("code.image needs code.function")?;
     let len = c.len.unwrap_or(4096) as usize;
-    if let Ok(obj) = <object::File as object::Object>::parse(&*data) {
+    if let Ok(obj) = object::File::parse(&*data) {
         use object::{Object, ObjectSection};
         for s in obj.sections() {
             if func >= s.address() && func < s.address() + s.size() {
@@ -397,7 +397,7 @@ impl Case {
             args,
             compare: file.compare.clone(),
             instruction_limit: file.instruction_limit.unwrap_or(1_000_000),
-            timeout_us: file.timeout_ms.unwrap_or(5000) * 1000,
+            timeout_us: file.timeout_ms.unwrap_or(0) * 1000, // 0 = no wall-clock timeout; the instruction limit bounds the run
             span_base,
             span_size: span_end - span_base,
             stack_top,

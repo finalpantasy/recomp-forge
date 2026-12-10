@@ -33,7 +33,8 @@ pub use uc::UnicornRef;
 mod uc {
     use super::*;
     use crate::case::{Arch, SENTINEL};
-    use unicorn_engine::{Arch as UArch, Mode, Permission, RegisterARM64 as A, RegisterX86 as X, Unicorn};
+    use unicorn_engine::unicorn_const::{Arch as UArch, Mode, Prot};
+    use unicorn_engine::{RegisterARM64 as A, RegisterX86 as X, Unicorn};
 
     const A64_X: [A; 31] = [
         A::X0, A::X1, A::X2, A::X3, A::X4, A::X5, A::X6, A::X7, A::X8, A::X9, A::X10, A::X11, A::X12,
@@ -69,19 +70,16 @@ mod uc {
             let mut uc = e(Unicorn::new(ua, mode), "new")?;
             let mut data = vec![];
             for r in &case.regions {
-                let mut p = Permission::NONE;
-                if r.read {
-                    p |= Permission::READ;
-                }
-                if r.write {
-                    p |= Permission::WRITE;
-                }
+                // Writable while loading; data regions stay RW so the per-run sync works.
+                e(uc.mem_map(r.addr, r.size, Prot::ALL), "mem_map")?;
                 if !r.exec {
                     data.push((r.addr, r.size));
                 }
             }
-            // Code bytes (once).
             e(uc.mem_write(case.code_base, &case.code), "mem_write(code)")?;
+            for r in case.regions.iter().filter(|r| r.exec) {
+                e(uc.mem_protect(r.addr, r.size, Prot::READ | Prot::EXEC), "mem_protect")?;
+            }
             Ok(UnicornRef {
                 uc,
                 arch: case.arch,

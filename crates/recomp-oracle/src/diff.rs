@@ -143,6 +143,9 @@ impl<'a> Oracle<'a> {
         for name in &case.compare.regions {
             let r = case.region(name);
             let o = (r.addr - case.span_base) as usize;
+            if img_r[o..o + r.size as usize] == img_c[o..o + r.size as usize] {
+                continue;
+            }
             for i in 0..r.size as usize {
                 if img_r[o + i] != img_c[o + i] {
                     mm.mem_total += 1;
@@ -284,6 +287,36 @@ pub fn shrink(oracle: &mut Oracle, cand: &mut dyn Candidate, mut input: Input) -
                     }
                 }
                 _ => {}
+            }
+        }
+        // Joint step: a length-like int and the buffer tail shrink together (the last
+        // nonzero byte moves down so the buffer still ends in it).
+        for bi in 0..input.len() {
+            for ii in 0..input.len() {
+                let (b, v, (imin, imax)) = match (&input[bi], &input[ii], &oracle.case.args[ii]) {
+                    (ArgVal::Buf(b), ArgVal::Int(v), ArgSpec::Int { min, max }) => (b.clone(), *v, (*min, *max)),
+                    _ => continue,
+                };
+                let Some(j) = b.iter().rposition(|x| *x != 0) else { continue };
+                for l in int_steps(v, imin, imax) {
+                    if l <= 0 || l as usize > b.len() {
+                        continue;
+                    }
+                    let mut nb = b.clone();
+                    let k = (l as usize - 1).min(j);
+                    nb[k] = b[j];
+                    if k != j {
+                        nb[j] = 0;
+                    }
+                    let mut t = input.clone();
+                    t[bi] = ArgVal::Buf(nb);
+                    t[ii] = ArgVal::Int(l);
+                    if oracle.fails(cand, &t).is_some() {
+                        input = t;
+                        changed = true;
+                        break;
+                    }
+                }
             }
         }
         if !changed {
