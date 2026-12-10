@@ -1,0 +1,34 @@
+[package]
+name = "recomp-match"
+description = "Match functions between two builds (versions or compilers) and carry names across"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "recomp-match"
+path = "src/main.rs"
+
+[features]
+default = ["behavior"]
+# Blanket execution of anchorless leaf functions in Unicorn (through recomp-oracle).
+behavior = ["dep:recomp-oracle"]
+
+[dependencies]
+recomp-core.workspace = true
+recomp-cfg = { path = "../recomp-cfg" }
+recomp-rtti = { path = "../recomp-rtti" }
+recomp-sigs = { path = "../recomp-sigs" }
+recomp-oracle = { path = "../recomp-oracle", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+object.workspace = true
+iced-x86.workspace = true
+rand.workspace = true
+rayon = "1"
+cpp_demangle = "0.4"

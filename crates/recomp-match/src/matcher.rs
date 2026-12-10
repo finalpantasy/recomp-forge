@@ -1,0 +1,611 @@
+//! The matcher: exact anchors, vtable structure, call-graph propagation, behavior.
+
+use crate::side::Side;
+use recomp_core::Addr;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Same compiler (version N vs N+1): instruction hashes and CFG shape count.
+    Same,
+    /// Different compilers: only compiler-independent evidence.
+    Cross,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub mode: Mode,
+    pub behavior: bool,
+    pub behavior_inputs: usize,
+    pub seed: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { mode: Mode::Cross, behavior: true, behavior_inputs: 24, seed: 0x5eed }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchRec {
+    pub a_addr: Addr,
+    pub b_addr: Addr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub score: f64,
+    /// First evidence kind: string, import, constant, float, sig, bytes, shape, vtable,
+    /// vtable-ref, callgraph, behavior.
+    pub kind: String,
+    pub evidence: Vec<String>,
+    /// Same-compiler mode: `same` when the normalized instructions are equal, else `changed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchMap {
+    pub schema: u32,
+    pub a: String,
+    pub b: String,
+    pub mode: Mode,
+    pub names_from: String,
+    pub a_functions: usize,
+    pub b_functions: usize,
+    pub matches: Vec<MatchRec>,
+    /// Functions found only in A (removed) or only in B (added), by entry.
+    pub only_a: Vec<Addr>,
+    pub only_b: Vec<Addr>,
+    pub timings: BTreeMap<String, f64>,
+}
+
+impl MatchMap {
+    pub fn by_kind(&self) -> BTreeMap<String, usize> {
+        let mut m = BTreeMap::new();
+        for r in &self.matches {
+            *m.entry(r.kind.clone()).or_insert(0) += 1;
+        }
+        m
+    }
+}
+
+struct Pair {
+    score: f64,
+    kind: String,
+    evidence: Vec<String>,
+}
+
+pub struct Matcher<'s> {
+    pub a: &'s Side,
+    pub b: &'s Side,
+    pub cfg: Config,
+    a2b: HashMap<usize, usize>,
+    b2a: HashMap<usize, usize>,
+    pairs: HashMap<usize, Pair>,
+    vt_a2b: HashMap<usize, usize>,
+    vt_b2a: HashMap<usize, usize>,
+    work: Vec<(usize, usize)>,
+    /// How many vtables each function sits in (per side).
+    vt_count_a: HashMap<usize, usize>,
+    vt_count_b: HashMap<usize, usize>,
+    pub timings: BTreeMap<String, f64>,
+}
+
+fn kind_of_token(t: &str) -> &'static str {
+    match &t[..2] {
+        "s:" => "string",
+        "i:" => "import",
+        "c:" => "constant",
+        "f:" => "float",
+        "n:" => "sig",
+        "h:" => "bytes",
+        "m:" => "shape",
+        _ => "token",
+    }
+}
+
+fn token_score(kinds: &[&str]) -> f64 {
+    let best = kinds
+        .iter()
+        .map(|k| match *k {
+            "string" => 0.99,
+            "sig" => 0.97,
+            "bytes" => 0.97,
+            "import" => 0.95,
+            "constant" => 0.9,
+            "float" => 0.85,
+            "shape" => 0.8,
+            _ => 0.7,
+        })
+        .fold(0.0f64, f64::max);
+    (best + 0.01 * (kinds.len() as f64 - 1.0)).min(1.0)
+}
+
+impl<'s> Matcher<'s> {
+    pub fn new(a: &'s Side, b: &'s Side, cfg: Config) -> Self {
+        let count = |s: &Side| {
+            let mut m = HashMap::new();
+            for v in &s.vtables {
+                for i in v.slots.iter().flatten() {
+                    *m.entry(*i).or_insert(0) += 1;
+                }
+            }
+            m
+        };
+        Matcher {
+            a,
+            b,
+            cfg,
+            a2b: HashMap::new(),
+            b2a: HashMap::new(),
+            pairs: HashMap::new(),
+            vt_a2b: HashMap::new(),
+            vt_b2a: HashMap::new(),
+            work: vec![],
+            vt_count_a: count(a),
+            vt_count_b: count(b),
+            timings: BTreeMap::new(),
+        }
+    }
+
+    fn accept(&mut self, x: usize, y: usize, score: f64, kind: &str, evidence: Vec<String>) -> bool {
+        if self.a2b.contains_key(&x) || self.b2a.contains_key(&y) {
+            return false;
+        }
+        self.a2b.insert(x, y);
+        self.b2a.insert(y, x);
+        self.pairs.insert(x, Pair { score, kind: kind.into(), evidence });
+        self.work.push((x, y));
+        true
+    }
+
+    /// Tokens (strings, imports, constants, floats, sig names, hashes) that occur in exactly one
+    /// unmatched function on each side. A function whose unique tokens point at two different
+    /// partners is left alone.
+    fn unique_tokens(&mut self, extra_a: &HashMap<usize, Vec<String>>, extra_b: &HashMap<usize, Vec<String>>, allow: &[&str]) -> usize {
+        let index = |s: &Side, extra: &HashMap<usize, Vec<String>>, matched: &HashMap<usize, usize>| {
+            let mut m: HashMap<String, Vec<usize>> = HashMap::new();
+            for (i, f) in s.funcs.iter().enumerate() {
+                let mut toks: Vec<&String> = f.tokens.iter().collect();
+                if let Some(e) = extra.get(&i) {
+                    toks.extend(e.iter());
+                }
+                for t in toks {
+                    if allow.contains(&kind_of_token(t)) {
+                        m.entry(t.clone()).or_default().push(i);
+                    }
+                }
+            }
+            // a token shared with an already matched function is no longer unique evidence
+            m.retain(|_, v| {
+                v.sort_unstable();
+                v.dedup();
+                v.len() == 1 && !matched.contains_key(&v[0])
+            });
+            m
+        };
+        let ia = index(self.a, extra_a, &self.a2b);
+        let ib = index(self.b, extra_b, &self.b2a);
+        let mut props: BTreeMap<usize, BTreeMap<usize, Vec<String>>> = BTreeMap::new();
+        let mut back: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for (t, va) in &ia {
+            if let Some(vb) = ib.get(t) {
+                props.entry(va[0]).or_default().entry(vb[0]).or_default().push(t.clone());
+                back.entry(vb[0]).or_default().insert(va[0]);
+            }
+        }
+        let mut n = 0;
+        for (x, m) in props {
+            if m.len() != 1 {
+                continue;
+            }
+            let (y, toks) = m.into_iter().next().unwrap();
+            if back[&y].len() != 1 {
+                continue;
+            }
+            let kinds: Vec<&str> = toks.iter().map(|t| kind_of_token(t)).collect();
+            let mut kind = kinds[0];
+            for k in ["string", "sig", "bytes", "import", "constant", "float", "shape"] {
+                if kinds.contains(&k) {
+                    kind = k;
+                    break;
+                }
+            }
+            let score = token_score(&kinds);
+            let ev = toks.iter().take(4).map(|t| format!("{}:{}", kind_of_token(t), &t[2..].chars().take(80).collect::<String>())).collect();
+            if self.accept(x, y, score, kind, ev) {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    fn sim(&self, x: usize, y: usize) -> (f64, bool) {
+        let (fx, fy) = (&self.a.funcs[x], &self.b.funcs[y]);
+        let same = self.cfg.mode == Mode::Same;
+        let mut s = 0.0;
+        let mut strong = false;
+        let tx: HashSet<&String> = fx.tokens.iter().collect();
+        let ty: HashSet<&String> = fy.tokens.iter().collect();
+        // Different string literals on both sides veto the pair, whatever the code shape says.
+        let sx: Vec<&&String> = tx.iter().filter(|t| t.starts_with("s:")).collect();
+        let sy: HashSet<&&String> = ty.iter().filter(|t| t.starts_with("s:")).collect();
+        if !sx.is_empty() && !sy.is_empty() && !sx.iter().any(|t| sy.contains(t)) {
+            return (-10.0, false);
+        }
+        let inter = tx.intersection(&ty).count();
+        let union = tx.union(&ty).count();
+        if union > 0 {
+            if inter > 0 {
+                s += 3.0 * inter as f64 / union as f64;
+                strong = true;
+            } else if !tx.is_empty() && !ty.is_empty() {
+                s -= 2.0;
+            } else {
+                s -= 0.5;
+            }
+        }
+        let mut agree = 0;
+        let cy: HashSet<usize> = fy.callees.iter().copied().collect();
+        let ry: HashSet<usize> = fy.callers.iter().copied().collect();
+        for c in &fx.callees {
+            if let Some(m) = self.a2b.get(c) {
+                if cy.contains(m) {
+                    s += 1.0;
+                    agree += 1;
+                } else {
+                    s -= 1.0;
+                }
+            }
+        }
+        for c in &fx.callers {
+            if let Some(m) = self.a2b.get(c) {
+                if ry.contains(m) {
+                    s += 1.0;
+                    agree += 1;
+                } else {
+                    s -= 0.5;
+                }
+            }
+        }
+        for v in &fx.vt_refs {
+            if let Some(w) = self.vt_a2b.get(v) {
+                if fy.vt_refs.contains(w) {
+                    s += 2.0;
+                    strong = true;
+                } else {
+                    s -= 1.0;
+                }
+            }
+        }
+        if agree >= 2 {
+            strong = true;
+        }
+        let r = fx.size.min(fy.size) as f64 / fx.size.max(fy.size).max(1) as f64;
+        s += if same { 2.0 * r } else { r };
+        if r < 0.25 {
+            s -= 1.0;
+        }
+        let dc = (fx.callees.len() as f64 - fy.callees.len() as f64).abs();
+        s -= dc * if same { 0.3 } else { 0.1 };
+        if same {
+            if fx.mnem_hash == fy.mnem_hash {
+                s += 3.0;
+                strong = true;
+            }
+            if (fx.blocks, fx.edges) == (fy.blocks, fy.edges) {
+                s += 1.0;
+            }
+        }
+        (s, strong)
+    }
+
+    /// Mutual-best assignment between two candidate lists with a margin; ties rejected.
+    fn assign(&mut self, ca: &[usize], cb: &[usize], parent: (usize, usize), rel: &str) -> usize {
+        let ca: Vec<usize> = ca.iter().copied().filter(|x| !self.a2b.contains_key(x)).collect();
+        let cb: Vec<usize> = cb.iter().copied().filter(|y| !self.b2a.contains_key(y)).collect();
+        if ca.is_empty() || cb.is_empty() || ca.len() * cb.len() > 4096 {
+            return 0;
+        }
+        let single = ca.len() == 1 && cb.len() == 1;
+        let mut tab = vec![vec![(0.0f64, false); cb.len()]; ca.len()];
+        for (i, &x) in ca.iter().enumerate() {
+            for (j, &y) in cb.iter().enumerate() {
+                let (mut s, st) = self.sim(x, y);
+                if rel == "callee" && i == j && ca.len() == cb.len() {
+                    s += 0.5;
+                }
+                tab[i][j] = (s, st);
+            }
+        }
+        let mut out = vec![];
+        for i in 0..ca.len() {
+            let mut best = (f64::MIN, usize::MAX);
+            let mut second = f64::MIN;
+            for j in 0..cb.len() {
+                let s = tab[i][j].0;
+                if s > best.0 {
+                    second = best.0;
+                    best = (s, j);
+                } else if s > second {
+                    second = s;
+                }
+            }
+            let j = best.1;
+            let (s, strong) = tab[i][j];
+            if s < 1.5 || s - second < 0.75 {
+                continue;
+            }
+            // mutual: no other row beats or ties this one in column j
+            if (0..ca.len()).any(|k| k != i && tab[k][j].0 > s - 0.75) {
+                continue;
+            }
+            let r = {
+                let (fx, fy) = (&self.a.funcs[ca[i]], &self.b.funcs[cb[j]]);
+                fx.size.min(fy.size) as f64 / fx.size.max(fy.size).max(1) as f64
+            };
+            if !(strong || single && r >= 0.3) {
+                continue;
+            }
+            out.push((ca[i], cb[j], s));
+        }
+        let mut n = 0;
+        for (x, y, s) in out {
+            let ev = vec![format!(
+                "{rel} of {:#x}/{:#x}, score {s:.2}",
+                self.a.funcs[parent.0].entry, self.b.funcs[parent.1].entry
+            )];
+            if self.accept(x, y, (0.5 + 0.04 * s).min(0.9), "callgraph", ev) {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    fn propagate(&mut self) -> usize {
+        let mut n = 0;
+        let mut rounds = 0;
+        loop {
+            let mut work = std::mem::take(&mut self.work);
+            if work.is_empty() {
+                // re-sweep every matched pair once: later matches can break earlier ties
+                if rounds > 0 {
+                    break;
+                }
+                work = self.a2b.iter().map(|(x, y)| (*x, *y)).collect();
+                work.sort_unstable();
+            }
+            rounds += 1;
+            let before = n;
+            for (x, y) in work {
+                let (ca, cb) = (self.a.funcs[x].callees.clone(), self.b.funcs[y].callees.clone());
+                n += self.assign(&ca, &cb, (x, y), "callee");
+                let (ra, rb) = (self.a.funcs[x].callers.clone(), self.b.funcs[y].callers.clone());
+                n += self.assign(&ra, &rb, (x, y), "caller");
+            }
+            if n == before && self.work.is_empty() {
+                break;
+            }
+        }
+        n
+    }
+
+    /// Pair vtables by slot count and agreeing matched slots, then name every slot.
+    fn vtables(&mut self) -> usize {
+        let (a, b) = (self.a, self.b);
+        let weight = |cnt: &HashMap<usize, usize>, i: usize| 1.0 / *cnt.get(&i).unwrap_or(&1) as f64;
+        let mut cand: Vec<(usize, usize, f64)> = vec![];
+        let mut by_len: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (j, v) in b.vtables.iter().enumerate() {
+            if !self.vt_b2a.contains_key(&j) {
+                by_len.entry(v.slots.len()).or_default().push(j);
+            }
+        }
+        for (i, va) in a.vtables.iter().enumerate() {
+            if self.vt_a2b.contains_key(&i) {
+                continue;
+            }
+            let Some(list) = by_len.get(&va.slots.len()) else { continue };
+            for &j in list {
+                let vb = &b.vtables[j];
+                let mut w = 0.0;
+                let mut bad = false;
+                for (sa, sb) in va.slots.iter().zip(&vb.slots) {
+                    match (sa, sb) {
+                        (Some(x), Some(y)) => match self.a2b.get(x) {
+                            Some(m) if m == y => w += weight(&self.vt_count_a, *x).min(weight(&self.vt_count_b, *y)),
+                            Some(_) => bad = true,
+                            None => {
+                                if self.b2a.contains_key(y) {
+                                    bad = true;
+                                }
+                            }
+                        },
+                        (None, None) => {}
+                        _ => bad = true,
+                    }
+                }
+                if !bad && w >= 0.99 {
+                    cand.push((i, j, w));
+                }
+            }
+        }
+        let mut best_a: HashMap<usize, (f64, usize, bool)> = HashMap::new();
+        let mut best_b: HashMap<usize, (f64, usize, bool)> = HashMap::new();
+        for &(i, j, w) in &cand {
+            for (m, k, o) in [(&mut best_a, i, j), (&mut best_b, j, i)] {
+                let e = m.entry(k).or_insert((f64::MIN, usize::MAX, false));
+                if w > e.0 {
+                    *e = (w, o, false);
+                } else if w == e.0 {
+                    e.2 = true;
+                }
+            }
+        }
+        let mut n = 0;
+        for (i, (w, j, tie)) in best_a {
+            if tie || best_b[&j].1 != i || best_b[&j].2 {
+                continue;
+            }
+            self.vt_a2b.insert(i, j);
+            self.vt_b2a.insert(j, i);
+            let (va, vb) = (&a.vtables[i], &b.vtables[j]);
+            let class = va.class.clone().or_else(|| vb.class.clone());
+            for (k, (sa, sb)) in va.slots.iter().zip(&vb.slots).enumerate() {
+                if let (Some(x), Some(y)) = (sa, sb) {
+                    let ev = vec![format!(
+                        "vtable {:#x}/{:#x}{} slot {k}, {w:.1} agreeing slots",
+                        va.addr,
+                        vb.addr,
+                        class.as_deref().map(|c| format!(" ({c})")).unwrap_or_default()
+                    )];
+                    if self.accept(*x, *y, 0.85, "vtable", ev) {
+                        n += 1;
+                    }
+                }
+            }
+            // the only function that refers to each vtable: constructor or destructor
+            let ra: Vec<usize> = (0..a.funcs.len()).filter(|&f| a.funcs[f].vt_refs.contains(&i)).collect();
+            let rb: Vec<usize> = (0..b.funcs.len()).filter(|&f| b.funcs[f].vt_refs.contains(&j)).collect();
+            if ra.len() == 1 && rb.len() == 1 {
+                let ev = vec![format!("only reference to vtable {:#x}/{:#x}", va.addr, vb.addr)];
+                if self.accept(ra[0], rb[0], 0.8, "vtable-ref", ev) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    fn hash_tokens(&self) -> (HashMap<usize, Vec<String>>, HashMap<usize, Vec<String>>) {
+        let mk = |s: &Side| {
+            s.funcs
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.size >= 16)
+                .map(|(i, f)| (i, vec![format!("h:{:x}", f.insn_hash), format!("m:{:x}.{}.{}", f.mnem_hash, f.blocks, f.edges)]))
+                .collect()
+        };
+        (mk(self.a), mk(self.b))
+    }
+
+    pub fn run(&mut self, sigs: Option<(&HashMap<usize, String>, &HashMap<usize, String>)>) {
+        let t = Instant::now();
+        let (mut ea, mut eb): (HashMap<usize, Vec<String>>, HashMap<usize, Vec<String>>) = Default::default();
+        if let Some((na, nb)) = sigs {
+            for (i, n) in na {
+                ea.entry(*i).or_default().push(format!("n:{n}"));
+            }
+            for (i, n) in nb {
+                eb.entry(*i).or_default().push(format!("n:{n}"));
+            }
+        }
+        let same = self.cfg.mode == Mode::Same;
+        if same {
+            let (ha, hb) = self.hash_tokens();
+            for (i, v) in ha {
+                ea.entry(i).or_default().push(v[0].clone());
+            }
+            for (i, v) in hb {
+                eb.entry(i).or_default().push(v[0].clone());
+            }
+        }
+        let mut allow = vec!["string", "import", "constant", "float", "sig"];
+        if same {
+            allow.push("bytes");
+        }
+        self.unique_tokens(&ea, &eb, &allow);
+        self.timings.insert("anchors".into(), t.elapsed().as_secs_f64());
+        let t = Instant::now();
+        loop {
+            let mut n = self.propagate();
+            n += self.vtables();
+            n += self.propagate();
+            // tokens left unique after earlier matches removed their competitors
+            n += self.unique_tokens(&ea, &eb, &allow);
+            if same {
+                let (ha, hb) = self.hash_tokens();
+                let ha = ha.into_iter().map(|(i, v)| (i, vec![v[1].clone()])).collect();
+                let hb = hb.into_iter().map(|(i, v)| (i, vec![v[1].clone()])).collect();
+                n += self.unique_tokens(&ha, &hb, &["shape"]);
+            }
+            if n == 0 {
+                break;
+            }
+        }
+        self.timings.insert("propagate".into(), t.elapsed().as_secs_f64());
+        #[cfg(feature = "behavior")]
+        if self.cfg.behavior {
+            let t = Instant::now();
+            let n = crate::behavior::run(self);
+            self.timings.insert("behavior".into(), t.elapsed().as_secs_f64());
+            if n > 0 {
+                let t = Instant::now();
+                loop {
+                    let n = self.propagate() + self.vtables() + self.unique_tokens(&ea, &eb, &allow);
+                    if n == 0 {
+                        break;
+                    }
+                }
+                self.timings.insert("propagate2".into(), t.elapsed().as_secs_f64());
+            }
+        }
+    }
+
+    pub fn unmatched_a(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.a.funcs.len()).filter(|i| !self.a2b.contains_key(i))
+    }
+    pub fn unmatched_b(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.b.funcs.len()).filter(|i| !self.b2a.contains_key(i))
+    }
+
+    /// Accept a behavior match (used by the behavior module).
+    pub fn accept_behavior(&mut self, x: usize, y: usize, inputs: usize) -> bool {
+        self.accept(x, y, 0.7, "behavior", vec![format!("equal results on {inputs} random inputs")])
+    }
+
+    pub fn finish(&self, names_from: &str) -> MatchMap {
+        let mut matches: Vec<MatchRec> = self
+            .a2b
+            .iter()
+            .map(|(&x, &y)| {
+                let p = &self.pairs[&x];
+                let (fx, fy) = (&self.a.funcs[x], &self.b.funcs[y]);
+                let name = if names_from == "a" { self.a.name_of(x) } else { self.b.name_of(y) };
+                MatchRec {
+                    a_addr: Addr(fx.entry),
+                    b_addr: Addr(fy.entry),
+                    name,
+                    score: (p.score * 1000.0).round() / 1000.0,
+                    kind: p.kind.clone(),
+                    evidence: p.evidence.clone(),
+                    status: (self.cfg.mode == Mode::Same)
+                        .then(|| if fx.insn_hash == fy.insn_hash { "same" } else { "changed" }.to_string()),
+                }
+            })
+            .collect();
+        matches.sort_by_key(|m| m.a_addr.0);
+        let mut timings = self.timings.clone();
+        for (k, v) in &self.a.timings {
+            timings.insert(format!("a.{k}"), *v);
+        }
+        for (k, v) in &self.b.timings {
+            timings.insert(format!("b.{k}"), *v);
+        }
+        MatchMap {
+            schema: 1,
+            a: self.a.path.clone(),
+            b: self.b.path.clone(),
+            mode: self.cfg.mode,
+            names_from: names_from.into(),
+            a_functions: self.a.funcs.len(),
+            b_functions: self.b.funcs.len(),
+            matches,
+            only_a: self.unmatched_a().map(|i| Addr(self.a.funcs[i].entry)).collect(),
+            only_b: self.unmatched_b().map(|i| Addr(self.b.funcs[i].entry)).collect(),
+            timings,
+        }
+    }
+}
