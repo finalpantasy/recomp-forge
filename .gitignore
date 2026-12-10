@@ -1,0 +1,7 @@
+/target
+Cargo.lock.orig
+*.rs.bk
+/out
+/scratch
+# worker branches never commit the lockfile; the coordinator regenerates it
+Cargo.lock
