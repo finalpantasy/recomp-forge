@@ -238,3 +238,9 @@ fn prelude_and_sigs_parse() {
     assert!(Sigs::starter().get("kernel32", "CreateFileW").is_some());
     assert!(Sigs::parse("[a.b]\nargs=[\"void\"]").is_err());
 }
+
+#[test]
+fn template_return_type_is_not_a_namespace() {
+    let (ns, base) = recomp_hle::imports::split_demangled("void nn::hid::Foo<int>(int)");
+    assert_eq!((ns.as_str(), base.as_str()), ("nn::hid", "Foo<int>"));
+}

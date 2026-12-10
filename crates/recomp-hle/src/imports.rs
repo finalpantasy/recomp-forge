@@ -128,7 +128,7 @@ pub fn split_demangled(d: &str) -> (String, String) {
             _ => {}
         }
     }
-    let head = &d[..end];
+    let head = strip_ret(&d[..end]);
     let mut parts = Vec::new();
     let (mut depth, mut start) = (0i32, 0usize);
     let b = head.as_bytes();
@@ -199,4 +199,19 @@ pub fn parse_nx(data: &[u8]) -> Result<ImportSet> {
     }
     imports.sort_by(|a, b| (&a.module, &a.name).cmp(&(&b.module, &b.name)));
     Ok(ImportSet { abi: Abi::Aarch64, imports })
+}
+
+/// Drop a leading return type ("void nn::hid::F<int>") from a demangled head; keeps `operator new`.
+fn strip_ret(head: &str) -> &str {
+    let mut depth = 0i32;
+    let mut cut = 0usize;
+    for (i, c) in head.char_indices() {
+        match c {
+            '<' | '(' => depth += 1,
+            '>' | ')' => depth -= 1,
+            ' ' if depth == 0 && !head[..i].ends_with("operator") => cut = i + 1,
+            _ => {}
+        }
+    }
+    &head[cut..]
 }
