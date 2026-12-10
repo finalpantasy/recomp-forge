@@ -111,7 +111,7 @@ pub fn run(f: &Func, mut st: State, mut mem: Mem, max_steps: u64) -> Result<Outc
                 }
                 Op::Load { dst, addr, size, signed } => {
                     let x = mem.read(v(&t, *addr), *size);
-                    t[*dst as usize] = eval_ext(x, size * 8, *signed);
+                    t[*dst as usize] = eval_ext(x, *size * 8, *signed);
                 }
                 Op::Store { addr, v: x, size } => mem.write(v(&t, *addr), v(&t, *x), *size),
                 Op::SetFlags { kind, w, a, b, res } => {

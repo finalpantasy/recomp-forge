@@ -2,7 +2,7 @@
 //! recovered jump tables. Memory and flag helpers live in the emitted `recomp_rt.h`.
 
 use crate::ir::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 pub const RUNTIME_HEADER: &str = r#"/* recomp_rt.h: runtime ABI for code emitted by recomp-lift (generated, do not edit). */
@@ -22,9 +22,9 @@ typedef GuestRegsA64 GuestRegs;
 typedef struct { uint8_t *base; uint64_t guest_base; uint64_t size; } GuestMem;
 
 /* Provided by the runtime. rf_dispatch runs guest code at `target` until it returns. */
-void rf_dispatch(GuestRegs *r, GuestMem *m, uint64_t target);
+void rf_dispatch(GuestRegsA64 *r, GuestMem *m, uint64_t target);
 /* Called for an instruction the lifter does not handle; may read and write all state. */
-void rf_unhandled(GuestRegs *r, GuestMem *m, uint64_t addr, uint32_t word);
+void rf_unhandled(GuestRegsA64 *r, GuestMem *m, uint64_t addr, uint32_t word);
 
 static inline uint8_t *rf_host(GuestMem *m, uint64_t a) { return m->base + (a - m->guest_base); }
 static inline uint64_t rf_ld8(GuestMem *m, uint64_t a) { uint8_t v; memcpy(&v, rf_host(m, a), 1); return v; }
@@ -220,15 +220,14 @@ fn flag_of(f: FlagSel, kind: FlagKind, w: W, a: &str, b: &str, res: &str) -> Str
     sel_expr(&nzcv_expr(kind, w, a, b, res), f)
 }
 
-fn call_stmt(target: u64, lifted: &BTreeSet<u64>) -> String {
-    if lifted.contains(&target) {
-        format!("f_{target:x}(r, m);")
-    } else {
-        format!("rf_dispatch(r, m, 0x{target:x}ull);")
+fn call_stmt(target: u64, lifted: &BTreeMap<u64, String>) -> String {
+    match lifted.get(&target) {
+        Some(name) => format!("{name}(r, m);"),
+        None => format!("rf_dispatch(r, m, 0x{target:x}ull);"),
     }
 }
 
-fn op_line(op: &Op, lifted: &BTreeSet<u64>) -> String {
+fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
     let d = |t: &Temp| format!("uint64_t t{t} = ");
     match op {
         Op::ReadReg { dst, reg: r } => format!("{}{};", d(dst), reg(*r)),
@@ -246,7 +245,7 @@ fn op_line(op: &Op, lifted: &BTreeSet<u64>) -> String {
             }
         }
         Op::Ext { dst, a, bits, signed } => {
-            let e = match (bits, signed) {
+            let e = match (*bits, *signed) {
                 (64, _) => val(*a),
                 (b, true) => format!("rf_sext{b}({})", val(*a)),
                 (b, false) => format!("(uint{b}_t){}", val(*a)),
@@ -256,14 +255,14 @@ fn op_line(op: &Op, lifted: &BTreeSet<u64>) -> String {
         Op::Cmp { dst, op, w, a, b } => format!("{}{};", d(dst), cmp(*op, *w, &val(*a), &val(*b))),
         Op::Select { dst, c, a, b } => format!("{}{} ? {} : {};", d(dst), val(*c), val(*a), val(*b)),
         Op::Load { dst, addr, size, signed } => {
-            let l = format!("rf_ld{}(m, {})", size * 8, val(*addr));
+            let l = format!("rf_ld{}(m, {})", *size * 8, val(*addr));
             if *signed && *size < 8 {
-                format!("{}rf_sext{}({l});", d(dst), size * 8)
+                format!("{}rf_sext{}({l});", d(dst), *size * 8)
             } else {
                 format!("{}{l};", d(dst))
             }
         }
-        Op::Store { addr, v, size } => format!("rf_st{}(m, {}, {});", size * 8, val(*addr), val(*v)),
+        Op::Store { addr, v, size } => format!("rf_st{}(m, {}, {});", *size * 8, val(*addr), val(*v)),
         Op::SetFlags { kind, w, a, b, res } => {
             format!("r->nzcv = {};", nzcv_expr(*kind, *w, &val(*a), &val(*b), &val(*res)))
         }
@@ -281,13 +280,13 @@ fn op_line(op: &Op, lifted: &BTreeSet<u64>) -> String {
 
 /// Emit one function. `lifted` lists the guest entries that have a C function in the output;
 /// calls to anything else go through `rf_dispatch`.
-pub fn emit_function(f: &Func, lifted: &BTreeSet<u64>, out: &mut String) {
+pub fn emit_function(f: &Func, lifted: &BTreeMap<u64, String>, out: &mut String) {
     let mut targets: BTreeSet<BlockId> = BTreeSet::new();
     for b in f.blocks.values() {
         targets.extend(b.term.succs());
     }
     let _ = writeln!(out, "/* guest function 0x{:x} */", f.entry_addr);
-    let _ = writeln!(out, "void {}(GuestRegs *r, GuestMem *m) {{", f.name);
+    let _ = writeln!(out, "void {}(GuestRegsA64 *r, GuestMem *m) {{", f.name);
     let mut order: Vec<BlockId> = vec![f.entry];
     order.extend(f.blocks.keys().filter(|&&k| k != f.entry));
     for id in order {
@@ -308,11 +307,11 @@ pub fn emit_function(f: &Func, lifted: &BTreeSet<u64>, out: &mut String) {
             }
         };
         for i in &b.insts {
-            comment(out, i.addr);
+            comment(&mut *out, i.addr);
             let _ = writeln!(out, "    {}", op_line(&i.op, lifted));
         }
         if !b.synthetic {
-            comment(out, b.term_addr);
+            comment(&mut *out, b.term_addr);
         }
         let lbl = |id: &BlockId| f.blocks[id].label();
         match &b.term {
@@ -348,10 +347,10 @@ pub fn emit_function(f: &Func, lifted: &BTreeSet<u64>, out: &mut String) {
 
 /// A whole translation unit: prototypes for every function, then the bodies.
 pub fn emit_unit(funcs: &[Func]) -> String {
-    let lifted: BTreeSet<u64> = funcs.iter().map(|f| f.entry_addr).collect();
+    let lifted: BTreeMap<u64, String> = funcs.iter().map(|f| (f.entry_addr, f.name.clone())).collect();
     let mut out = String::from("/* Generated by recomp-lift. Do not edit. */\n#include \"recomp_rt.h\"\n\n");
     for f in funcs {
-        let _ = writeln!(out, "void {}(GuestRegs *r, GuestMem *m);", f.name);
+        let _ = writeln!(out, "void {}(GuestRegsA64 *r, GuestMem *m);", f.name);
     }
     out.push('\n');
     for f in funcs {

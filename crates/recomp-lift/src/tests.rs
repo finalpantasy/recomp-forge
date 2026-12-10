@@ -607,26 +607,33 @@ fn same_observable(a: &Outcome, b: &Outcome, abi: &AbiConfig) -> Result<(), Stri
 
 type PassFn = fn(&mut Func, &AbiConfig);
 
+fn p_merge(f: &mut Func, _: &AbiConfig) {
+    merge_blocks(f);
+}
+fn p_fold(f: &mut Func, a: &AbiConfig) {
+    fold_constants(f, a);
+}
+fn p_flags(f: &mut Func, a: &AbiConfig) {
+    lazy_flags(f, a);
+}
+fn p_dead(f: &mut Func, a: &AbiConfig) {
+    dead_writes(f, a, true);
+}
+fn p_sweep(f: &mut Func, _: &AbiConfig) {
+    sweep_temps(f);
+}
+fn p_all(f: &mut Func, a: &AbiConfig) {
+    optimize(f, a);
+}
+
 fn passes() -> Vec<(&'static str, PassFn)> {
     vec![
-    ("merge_blocks", |f, _| {
-        merge_blocks(f);
-    }),
-    ("fold_constants", |f, a| {
-        fold_constants(f, a);
-    }),
-    ("lazy_flags", |f, a| {
-        lazy_flags(f, a);
-    }),
-    ("dead_writes", |f, a| {
-        dead_writes(f, a, true);
-    }),
-    ("sweep_temps", |f, _| {
-        sweep_temps(f);
-    }),
-    ("optimize", |f, a| {
-        optimize(f, a);
-    }),
+        ("merge_blocks", p_merge as PassFn),
+        ("fold_constants", p_fold as PassFn),
+        ("lazy_flags", p_flags as PassFn),
+        ("dead_writes", p_dead as PassFn),
+        ("sweep_temps", p_sweep as PassFn),
+        ("optimize", p_all as PassFn),
     ]
 }
 

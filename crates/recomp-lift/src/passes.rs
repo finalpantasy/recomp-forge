@@ -77,8 +77,8 @@ pub fn liveness(f: &Func, abi: &AbiConfig) -> BTreeMap<BlockId, RegSet> {
 
 fn step_back(live: RegSet, op: &Op, abi: &AbiConfig) -> RegSet {
     match op {
-        Op::ReadReg { reg, .. } => live | 1 << reg,
-        Op::WriteReg { reg, .. } => live & !(1 << reg),
+        Op::ReadReg { reg, .. } => live | 1u64 << *reg,
+        Op::WriteReg { reg, .. } => live & !(1u64 << *reg),
         Op::SetFlags { .. } => live & !NZCV_BIT,
         Op::ReadFlag { .. } => live | NZCV_BIT,
         Op::Call { .. } => (live & !abi.call_defs) | abi.call_uses,
@@ -97,7 +97,7 @@ pub fn dead_writes(f: &mut Func, abi: &AbiConfig, regs_too: bool) -> (usize, usi
         let mut keep = vec![true; b.insts.len()];
         for (k, i) in b.insts.iter().enumerate().rev() {
             match &i.op {
-                Op::WriteReg { reg, .. } if regs_too && live & (1 << reg) == 0 => {
+                Op::WriteReg { reg, .. } if regs_too && live & (1u64 << *reg) == 0 => {
                     keep[k] = false;
                     nw += 1;
                     continue;
@@ -209,7 +209,7 @@ pub fn merge_blocks(f: &mut Func) -> usize {
 /// Constant propagation and folding inside each block: register values written as constants
 /// (ADRP, MOVZ, ADR) flow into later reads, so ADRP+ADD and ADRP+LDR pairs become absolute
 /// addresses. Returns (ops folded, memory addresses that became constant).
-pub fn fold_constants(f: &mut Func, abi: &AbiConfig) -> (usize, usize) {
+pub fn fold_constants(f: &mut Func, _abi: &AbiConfig) -> (usize, usize) {
     let (mut folded, mut addrs) = (0, 0);
     for b in f.blocks.values_mut() {
         let mut known: [Option<u64>; NUM_REGS] = [None; NUM_REGS];
@@ -221,8 +221,8 @@ pub fn fold_constants(f: &mut Func, abi: &AbiConfig) -> (usize, usize) {
                 _ => true,
             };
             for v in i.op.vals_mut() {
-                if let Val::T(t) = v {
-                    if let Some(r) = sub.get(t) {
+                if let Val::T(t) = *v {
+                    if let Some(r) = sub.get(&t) {
                         *v = *r;
                     }
                 }
@@ -246,14 +246,9 @@ pub fn fold_constants(f: &mut Func, abi: &AbiConfig) -> (usize, usize) {
             }
             match &i.op {
                 Op::WriteReg { reg, v } => known[*reg as usize] = v.konst(),
-                Op::Call { .. } => {
-                    for (r, k) in known.iter_mut().enumerate() {
-                        if abi.call_defs & (1 << r) != 0 {
-                            *k = None;
-                        }
-                    }
-                }
-                Op::Unhandled { .. } => known = [None; NUM_REGS],
+                // A callee may clobber any register as far as constants go (the ABI set is only
+                // trusted for liveness), so nothing stays known across a call.
+                Op::Call { .. } | Op::Unhandled { .. } => known = [None; NUM_REGS],
                 Op::Load { addr: Val::C(_), .. } | Op::Store { addr: Val::C(_), .. } if !addr_was_const => addrs += 1,
                 _ => {}
             }
@@ -261,8 +256,8 @@ pub fn fold_constants(f: &mut Func, abi: &AbiConfig) -> (usize, usize) {
         }
         b.insts = out;
         for v in b.term.vals_mut() {
-            if let Val::T(t) = v {
-                if let Some(r) = sub.get(t) {
+            if let Val::T(t) = *v {
+                if let Some(r) = sub.get(&t) {
                     *v = *r;
                 }
             }

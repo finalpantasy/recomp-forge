@@ -192,7 +192,8 @@ impl Op {
 
     pub fn vals(&self) -> Vec<Val> {
         let mut c = self.clone();
-        c.vals_mut().into_iter().map(|v| *v).collect()
+        let r: Vec<Val> = c.vals_mut().into_iter().map(|v| *v).collect();
+        r
     }
 }
 
@@ -235,7 +236,8 @@ impl Term {
     }
     pub fn vals(&self) -> Vec<Val> {
         let mut c = self.clone();
-        c.vals_mut().into_iter().map(|v| *v).collect()
+        let r: Vec<Val> = c.vals_mut().into_iter().map(|v| *v).collect();
+        r
     }
 }
 

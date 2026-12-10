@@ -685,6 +685,9 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
             let op31 = bits(w, 21, 3);
             let o0 = bits(w, 15, 1) == 1;
             let ra_ = bits(w, 10, 5);
+            if bits(w, 29, 2) != 0 {
+                return None;
+            }
             let (res, name) = match (op31, sf) {
                 (0, _) => {
                     let a = b.rd(rn_, false);
