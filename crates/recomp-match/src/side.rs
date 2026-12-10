@@ -235,7 +235,8 @@ impl Side {
         rtti: Option<recomp_rtti::model::Output>,
     ) -> Side {
         let by_entry: HashMap<u64, usize> = prog.functions.iter().enumerate().map(|(i, f)| (f.entry.0, i)).collect();
-        let lo = image.sections.iter().map(|s| s.vaddr.0).min().unwrap_or(0);
+        // non-allocated ELF sections sit at address 0; they must not widen the image range
+        let lo = image.sections.iter().filter(|s| s.vaddr.0 != 0).map(|s| s.vaddr.0).min().unwrap_or(0);
         let hi = image.sections.iter().map(|s| s.end().0).max().unwrap_or(0);
         let img = &image;
         let mut funcs: Vec<Func> = prog
