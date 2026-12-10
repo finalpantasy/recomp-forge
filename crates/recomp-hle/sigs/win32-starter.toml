@@ -1,0 +1,78 @@
+# Starter signatures for common Win32 calls (hand-written, from public API behavior).
+# Format: [dll.Function]  args = [types]  ret = type  conv = "stdcall" | "cdecl" (x86 only, optional)
+# Types: i8 u8 i16 u16 i32 u32 i64 u64 f32 f64 ptr cstr wstr handle bool usize (pointer-sized), ret may be "void".
+[kernel32.CreateFileW]
+args = ["wstr", "u32", "u32", "ptr", "u32", "u32", "handle"]
+ret = "handle"
+[kernel32.CreateFileA]
+args = ["cstr", "u32", "u32", "ptr", "u32", "u32", "handle"]
+ret = "handle"
+[kernel32.ReadFile]
+args = ["handle", "ptr", "u32", "ptr", "ptr"]
+ret = "bool"
+[kernel32.WriteFile]
+args = ["handle", "ptr", "u32", "ptr", "ptr"]
+ret = "bool"
+[kernel32.CloseHandle]
+args = ["handle"]
+ret = "bool"
+[kernel32.GetFileSize]
+args = ["handle", "ptr"]
+ret = "u32"
+[kernel32.SetFilePointer]
+args = ["handle", "i32", "ptr", "u32"]
+ret = "u32"
+[kernel32.GetFileAttributesW]
+args = ["wstr"]
+ret = "u32"
+[kernel32.DeleteFileW]
+args = ["wstr"]
+ret = "bool"
+[kernel32.VirtualAlloc]
+args = ["ptr", "usize", "u32", "u32"]
+ret = "ptr"
+[kernel32.VirtualFree]
+args = ["ptr", "usize", "u32"]
+ret = "bool"
+[kernel32.HeapAlloc]
+args = ["handle", "u32", "usize"]
+ret = "ptr"
+[kernel32.HeapFree]
+args = ["handle", "u32", "ptr"]
+ret = "bool"
+[kernel32.GetProcessHeap]
+args = []
+ret = "handle"
+[kernel32.GetModuleHandleW]
+args = ["wstr"]
+ret = "handle"
+[kernel32.LoadLibraryW]
+args = ["wstr"]
+ret = "handle"
+[kernel32.GetProcAddress]
+args = ["handle", "cstr"]
+ret = "ptr"
+[kernel32.GetLastError]
+args = []
+ret = "u32"
+[kernel32.SetLastError]
+args = ["u32"]
+ret = "void"
+[kernel32.ExitProcess]
+args = ["u32"]
+ret = "void"
+[kernel32.GetTickCount]
+args = []
+ret = "u32"
+[kernel32.Sleep]
+args = ["u32"]
+ret = "void"
+[kernel32.GetStdHandle]
+args = ["u32"]
+ret = "handle"
+[kernel32.QueryPerformanceCounter]
+args = ["ptr"]
+ret = "bool"
+[kernel32.GetCommandLineW]
+args = []
+ret = "ptr"

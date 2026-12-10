@@ -1,0 +1,28 @@
+[package]
+name = "recomp-hle"
+description = "Generate HLE stub skeletons (PE imports, Switch symbols, IPC services) for recompiled games"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "recomp_hle"
+
+[[bin]]
+name = "recomp-hle"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+object.workspace = true
+toml = "0.8"
+cpp_demangle = "0.4"
+
+[dev-dependencies]
+object = { workspace = true, features = ["write"] }
+syn = { version = "2", features = ["full", "parsing"] }
