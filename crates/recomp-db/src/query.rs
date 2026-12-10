@@ -290,17 +290,20 @@ impl Db {
         out
     }
 
-    pub fn vtables(&self, min: u64) -> Vec<Value> {
+    pub fn vtables(&self, min: u64, limit: usize) -> (usize, Vec<Value>) {
         let (vt, ve, x) = (self.tab(t::VTABLES), self.tab(t::VT_ENTRIES), self.tab(t::XREF_T));
-        (0..vt.n)
-            .filter(|&i| vt.w(i, 1) >= min)
-            .map(|i| {
+        let sel: Vec<usize> = (0..vt.n).filter(|&i| vt.w(i, 1) >= min).collect();
+        let rows = sel
+            .iter()
+            .take(limit)
+            .map(|&i| {
                 let (addr, n, first) = (vt.w(i, 0), vt.w(i, 1), vt.w(i, 2) as usize);
                 let entries: Vec<Value> = (0..n as usize).map(|k| json!({"slot": k, "fn": hex(ve.w(first + k, 0)), "name": self.describe(ve.w(first + k, 0))})).collect();
                 let refs: Vec<Value> = x.range(addr, addr + n * self.ptr as u64 - 1).map(|k| json!({"site": hex(x.w(k, 1)), "fn": hex(x.w(k, 2)), "fn_name": self.describe(x.w(k, 2))})).collect();
                 json!({"addr": hex(addr), "name": self.describe(addr), "count": n, "entries": entries, "xrefs": refs})
             })
-            .collect()
+            .collect();
+        (sel.len(), rows)
     }
 
     pub fn imports(&self, grep: Option<&str>) -> Result<Vec<Value>> {

@@ -112,7 +112,11 @@ fn main() -> Result<()> {
             let d = if let Some(n) = disp.strip_prefix('-') { -(Db::parse_num(n).unwrap_or(0) as i64) } else { Db::parse_num(disp).ok_or_else(|| anyhow::anyhow!("bad displacement {disp}"))? as i64 };
             db.fields(d, *size, *stack)
         }
-        Cmd::Vtables { min } => db.vtables(*min),
+        Cmd::Vtables { min } => {
+            let (total, rows) = db.vtables(*min, cli.limit);
+            show(rows, total, &cli);
+            return Ok(());
+        }
         Cmd::Imports { grep } => db.imports(grep.as_deref())?,
         Cmd::Path { from, to } => match db.path(db.resolve(from)?, db.resolve(to)?) {
             Some(p) => p.iter().map(|&a| serde_json::json!({"fn": format!("{a:#x}"), "name": db.describe(a)})).collect(),

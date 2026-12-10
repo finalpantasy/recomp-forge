@@ -69,7 +69,7 @@ fn common(db: &Db, a64: bool) {
     let c = db.consts(0x13572468);
     assert!(c.iter().any(|r| r["fn_name"] == "leaf"), "const users: {c:?}");
     // vtable: three function pointers op_a, op_b, op_c, referenced from call_table
-    let vt = db.vtables(3);
+    let vt = db.vtables(3, usize::MAX).1;
     let hit = vt.iter().find(|v| v["entries"].as_array().is_some_and(|e| e.len() >= 3 && e[0]["name"] == "op_a" && e[1]["name"] == "op_b" && e[2]["name"] == "op_c"));
     let hit = hit.unwrap_or_else(|| panic!("vtable not found: {vt:?}"));
     assert!(hit["xrefs"].as_array().unwrap().iter().any(|r| r["fn_name"] == "call_table"), "vtable xrefs: {hit:?}");
