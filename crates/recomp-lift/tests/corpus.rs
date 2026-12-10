@@ -15,7 +15,9 @@ use recomp_lift::{c_backend, rust_backend};
 use std::path::{Path, PathBuf};
 
 fn find_clang() -> Option<PathBuf> {
-    let dirs = std::env::var_os("RECOMP_CLANG_DIR").into_iter().chain(std::env::var_os("PATH"));
+    let dirs = std::env::var_os("RECOMP_CLANG_DIR")
+        .into_iter()
+        .chain(std::env::var_os("PATH"));
     for d in dirs.flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>()) {
         for n in ["clang.exe", "clang"] {
             if d.join(n).is_file() {
@@ -30,14 +32,30 @@ fn build_corpus(clang: &Path, dir: &Path) -> Option<Image> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/corpus.c");
     let elf = dir.join("corpus.elf");
     let out = std::process::Command::new(clang)
-        .args(["--target=aarch64-linux-gnu", "-O2", "-mgeneral-regs-only", "-fno-vectorize", "-fno-slp-vectorize"])
-        .args(["-ffreestanding", "-nostdlib", "-fuse-ld=lld", "-static", "-Wl,-e,0", "-o"])
+        .args([
+            "--target=aarch64-linux-gnu",
+            "-O2",
+            "-mgeneral-regs-only",
+            "-fno-vectorize",
+            "-fno-slp-vectorize",
+        ])
+        .args([
+            "-ffreestanding",
+            "-nostdlib",
+            "-fuse-ld=lld",
+            "-static",
+            "-Wl,-e,0",
+            "-o",
+        ])
         .arg(&elf)
         .arg(&src)
         .output()
         .ok()?;
     if !out.status.success() {
-        eprintln!("NOTE: clang could not build the AArch64 corpus; skipping:\n{}", String::from_utf8_lossy(&out.stderr));
+        eprintln!(
+            "NOTE: clang could not build the AArch64 corpus; skipping:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         return None;
     }
     Some(Image::load(&elf).expect("corpus ELF parses"))
@@ -64,7 +82,12 @@ fn none(_: &mut [u64; 8], _: &mut StdRng, _: &mut Mem) {}
 
 fn r_sum_u32(a: &[u64; 8], m: &mut Mem) -> [u64; 2] {
     let n = a[1] as u32 as u64;
-    [(0..n).fold(0u64, |s, i| s.wrapping_add(m.read(a[0].wrapping_add(4 * i), 4))), 0]
+    [
+        (0..n).fold(0u64, |s, i| {
+            s.wrapping_add(m.read(a[0].wrapping_add(4 * i), 4))
+        }),
+        0,
+    ]
 }
 fn r_dispatch16(a: &[u64; 8], _: &mut Mem) -> [u64; 2] {
     let (x, y) = (a[1] as i64, a[2] as i64);
@@ -93,7 +116,10 @@ fn r_mulhi_u(a: &[u64; 8], _: &mut Mem) -> [u64; 2] {
     [((a[0] as u128 * a[1] as u128) >> 64) as u64, 0]
 }
 fn r_mulhi_s(a: &[u64; 8], _: &mut Mem) -> [u64; 2] {
-    [((a[0] as i64 as i128 * a[1] as i64 as i128) >> 64) as u64, 0]
+    [
+        ((a[0] as i64 as i128 * a[1] as i64 as i128) >> 64) as u64,
+        0,
+    ]
 }
 fn r_add128(a: &[u64; 8], _: &mut Mem) -> [u64; 2] {
     let x = a[0] as u128 | (a[1] as u128) << 64;
@@ -119,7 +145,13 @@ fn r_bits_mix(a: &[u64; 8], _: &mut Mem) -> [u64; 2] {
     let c = (x | 1 << 63).trailing_zeros() as u64;
     let d = x.swap_bytes() ^ (x as u32).swap_bytes() as u64;
     let e = x.rotate_left(r);
-    [p.wrapping_add(b * 3).wrapping_add(c * 5).wrapping_add(d).wrapping_add(e), 0]
+    [
+        p.wrapping_add(b * 3)
+            .wrapping_add(c * 5)
+            .wrapping_add(d)
+            .wrapping_add(e),
+        0,
+    ]
 }
 fn r_popcount32(a: &[u64; 8], _: &mut Mem) -> [u64; 2] {
     [(a[0] as u32).count_ones() as u64, 0]
@@ -128,7 +160,12 @@ fn r_max3(a: &[u64; 8], _: &mut Mem) -> [u64; 2] {
     [(a[0] as i64).max(a[1] as i64).max(a[2] as i64) as u64, 0]
 }
 fn r_umin_abs(a: &[u64; 8], _: &mut Mem) -> [u64; 2] {
-    [(a[0] as u32 as i32).unsigned_abs().min((a[1] as u32 as i32).unsigned_abs()) as u64, 0]
+    [
+        (a[0] as u32 as i32)
+            .unsigned_abs()
+            .min((a[1] as u32 as i32).unsigned_abs()) as u64,
+        0,
+    ]
 }
 // struct Rec { u32 a @0; u16 b @4; i8 c @6; u8 flags @7; u64 d @8; i32 e @16 }
 fn r_rec_read(a: &[u64; 8], m: &mut Mem) -> [u64; 2] {
@@ -146,7 +183,10 @@ fn r_rec_update(a: &[u64; 8], m: &mut Mem) -> [u64; 2] {
     let ra = (m.read(p, 4) as u32).wrapping_add(v);
     let c = (m.read(p + 6, 1) as u8 as i8 as i32).wrapping_mul(3) as u8;
     let fl = (m.read(p + 7, 1) as u8 & 0xf0) | (v as u8 & 0x0f);
-    let d = m.read(p + 8, 8).wrapping_mul(7).wrapping_add(m.read(p + 16, 4) as u32 as i32 as i64 as u64);
+    let d = m
+        .read(p + 8, 8)
+        .wrapping_mul(7)
+        .wrapping_add(m.read(p + 16, 4) as u32 as i32 as i64 as u64);
     m.write(p, ra as u64, 4);
     m.write(p + 4, (v >> 3) as u16 as u64, 2);
     m.write(p + 6, c as u64, 1);
@@ -181,7 +221,14 @@ fn r_field_ops(a: &[u64; 8], _: &mut Mem) -> [u64; 2] {
     [((x >> 5) & 0x3f) ^ ((x & !0xff0) | ((y & 0xff) << 4)), 0]
 }
 fn r_pick(a: &[u64; 8], _: &mut Mem) -> [u64; 2] {
-    [if a[0] as u32 == 1 || a[1] as u32 == 2 { 10 } else { 20 }, 0]
+    [
+        if a[0] as u32 == 1 || a[1] as u32 == 2 {
+            10
+        } else {
+            20
+        },
+        0,
+    ]
 }
 fn c_pick(a: &mut [u64; 8], r: &mut StdRng, _: &mut Mem) {
     if r.gen::<bool>() {
@@ -249,7 +296,12 @@ fn c_op(a: &mut [u64; 8], r: &mut StdRng, _: &mut Mem) {
 
 fn corpus() -> Vec<(&'static str, Ret, RefFn, Constrain)> {
     vec![
-        ("sum_u32", Ret::X, r_sum_u32 as RefFn, c_ptr_len as Constrain),
+        (
+            "sum_u32",
+            Ret::X,
+            r_sum_u32 as RefFn,
+            c_ptr_len as Constrain,
+        ),
         ("dispatch16", Ret::X, r_dispatch16, c_op),
         ("mulhi_u", Ret::X, r_mulhi_u, none),
         ("mulhi_s", Ret::X, r_mulhi_s, none),
@@ -305,11 +357,20 @@ fn recover_jump_tables(img: &Image, f: &recomp_core::Function, func: &Func) -> V
         if !matches!(b.term, Term::Dispatch(_)) {
             continue;
         }
-        let guard = func.blocks.values().find(|p| matches!(p.term, Term::Br { f, .. } if f == id));
+        let guard = func
+            .blocks
+            .values()
+            .find(|p| matches!(p.term, Term::Br { f, .. } if f == id));
         let Some(g) = guard else { continue };
         let mut found = None;
         for i in &g.insts {
-            if let Op::SetFlags { kind: FlagKind::Sub, a: Val::T(t), b: Val::C(k), .. } = i.op {
+            if let Op::SetFlags {
+                kind: FlagKind::Sub,
+                a: Val::T(t),
+                b: Val::C(k),
+                ..
+            } = i.op
+            {
                 let reg = g.insts.iter().find_map(|j| match j.op {
                     Op::ReadReg { dst, reg } if dst == t => Some(reg),
                     _ => None,
@@ -326,15 +387,28 @@ fn recover_jump_tables(img: &Image, f: &recomp_core::Function, func: &Func) -> V
             let mut st = random_state(&mut rng);
             st.r[reg as usize] = idx;
             let o = run(func, st, image_mem(img, 1), 100_000).expect("jump-table probe runs");
-            match o.trace.iter().find_map(|e| if let Event::Dispatch { target, .. } = e { Some(*target) } else { None }) {
-                Some(t) if f.contains(Addr(t)) || (t >= f.entry.0 && t < f.blocks.last().unwrap().end.0) => {
+            match o.trace.iter().find_map(|e| {
+                if let Event::Dispatch { target, .. } = e {
+                    Some(*target)
+                } else {
+                    None
+                }
+            }) {
+                Some(t)
+                    if f.contains(Addr(t))
+                        || (t >= f.entry.0 && t < f.blocks.last().unwrap().end.0) =>
+                {
                     targets.push(Addr(t))
                 }
                 _ => break,
             }
         }
         if targets.len() as u64 == k + 1 {
-            out.push(JumpTable { jump: Addr(b.term_addr), table: None, targets });
+            out.push(JumpTable {
+                jump: Addr(b.term_addr),
+                table: None,
+                targets,
+            });
         }
     }
     out
@@ -368,13 +442,29 @@ fn lift_corpus(img: &Image) -> Vec<Lifted> {
         let jump_tables = jts.len();
         if !jts.is_empty() {
             f = simple_function(img, entry, end, jts);
-            f.jump_tables.iter().for_each(|j| assert!(!j.targets.is_empty()));
+            f.jump_tables
+                .iter()
+                .for_each(|j| assert!(!j.targets.is_empty()));
         }
         let l = lift_function(img, &f);
-        let unhandled = l.unhandled_words.iter().map(|&(a, w)| (a, w, l.func.asm[&a].clone())).collect();
+        let unhandled = l
+            .unhandled_words
+            .iter()
+            .map(|&(a, w)| (a, w, l.func.asm[&a].clone()))
+            .collect();
         let mut opt = l.func.clone();
         let stats = optimize(&mut opt, &abi);
-        out.push(Lifted { name, ret, reference, constrain, base: l.func, opt, stats, unhandled, jump_tables });
+        out.push(Lifted {
+            name,
+            ret,
+            reference,
+            constrain,
+            base: l.func,
+            opt,
+            stats,
+            unhandled,
+            jump_tables,
+        });
     }
     out
 }
@@ -390,9 +480,15 @@ fn check(l: &Lifted, f: &Func, img: &Image, which: &str) {
         st.r[0..8].copy_from_slice(&args);
         let mut want_mem = mem.clone();
         let want = (l.reference)(&args, &mut want_mem);
-        let o: Outcome = run(f, st.clone(), mem, 1_000_000).unwrap_or_else(|e| panic!("{} ({which}): {e}", l.name));
+        let o: Outcome = run(f, st.clone(), mem, 1_000_000)
+            .unwrap_or_else(|e| panic!("{} ({which}): {e}", l.name));
         let ctx = || format!("{} ({which}), seed {seed}, args {args:x?}", l.name);
-        assert!(o.trace.is_empty(), "{}: unexpected calls {:?}", ctx(), o.trace);
+        assert!(
+            o.trace.is_empty(),
+            "{}: unexpected calls {:?}",
+            ctx(),
+            o.trace
+        );
         match l.ret {
             Ret::W => assert_eq!(o.state.r[0] as u32 as u64, want[0], "{}", ctx()),
             Ret::X => assert_eq!(o.state.r[0], want[0], "{}", ctx()),
@@ -400,7 +496,12 @@ fn check(l: &Lifted, f: &Func, img: &Image, which: &str) {
             Ret::Void => {}
         }
         for r in (19..=29).chain([REG_SP as usize]) {
-            assert_eq!(o.state.r[r], st.r[r], "{}: callee-saved reg {r} changed", ctx());
+            assert_eq!(
+                o.state.r[r],
+                st.r[r],
+                "{}: callee-saved reg {r} changed",
+                ctx()
+            );
         }
         // memory: everything the reference wrote matches, and nothing else changed outside
         // the stack red zone below sp
@@ -413,7 +514,12 @@ fn check(l: &Lifted, f: &Func, img: &Image, which: &str) {
             assert_eq!(*v, w, "{}: byte at {a:#x}", ctx());
         }
         for a in want_mem.written.keys() {
-            assert_eq!(o.mem.byte(*a), want_mem.byte(*a), "{}: byte at {a:#x} not written", ctx());
+            assert_eq!(
+                o.mem.byte(*a),
+                want_mem.byte(*a),
+                "{}: byte at {a:#x} not written",
+                ctx()
+            );
         }
     }
 }
@@ -433,13 +539,23 @@ fn clang_corpus_matches_reference() {
     let lifted = lift_corpus(&img);
 
     // 1. no unhandled instructions
-    let unhandled: Vec<_> = lifted.iter().flat_map(|l| l.unhandled.iter().map(move |u| (l.name, u))).collect();
+    let unhandled: Vec<_> = lifted
+        .iter()
+        .flat_map(|l| l.unhandled.iter().map(move |u| (l.name, u)))
+        .collect();
     let insns: usize = lifted.iter().map(|l| l.base.asm.len()).sum();
-    eprintln!("corpus: {} functions, {insns} instructions, {} unhandled", lifted.len(), unhandled.len());
+    eprintln!(
+        "corpus: {} functions, {insns} instructions, {} unhandled",
+        lifted.len(),
+        unhandled.len()
+    );
     for (n, (a, w, t)) in &unhandled {
         eprintln!("  unhandled in {n}: {a:#x} {w:08x} {t}");
     }
-    assert!(unhandled.is_empty(), "unhandled instructions in the clang corpus");
+    assert!(
+        unhandled.is_empty(),
+        "unhandled instructions in the clang corpus"
+    );
     let jt: usize = lifted.iter().map(|l| l.jump_tables).sum();
     assert!(jt >= 1, "the corpus switch should compile to a jump table");
 
@@ -491,15 +607,24 @@ fn clang_corpus_matches_reference() {
         funcs.push(opt);
     }
     let c = c_backend::emit_unit(&funcs);
-    assert!(c.contains("switch ("), "jump table should become a C switch");
+    assert!(
+        c.contains("switch ("),
+        "jump table should become a C switch"
+    );
     std::fs::write(dir.join("recomp_rt.h"), c_backend::RUNTIME_HEADER).unwrap();
     std::fs::write(dir.join("lifted.c"), &c).unwrap();
     let out = std::process::Command::new(&clang)
-        .args(["-c", "-O2", "-Wall", "-Werror", "lifted.c", "-o", "lifted.o"])
+        .args([
+            "-c", "-O2", "-Wall", "-Werror", "lifted.c", "-o", "lifted.o",
+        ])
         .current_dir(&dir)
         .output()
         .unwrap();
-    assert!(out.status.success(), "clang rejected the lifted corpus:\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "clang rejected the lifted corpus:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let rs = rust_backend::emit_unit(&funcs);
     syn::parse_file(&rs).unwrap_or_else(|e| panic!("emitted Rust does not parse: {e}"));
     let _ = std::fs::remove_dir_all(&dir);

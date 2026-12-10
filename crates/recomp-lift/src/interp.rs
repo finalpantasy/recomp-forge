@@ -36,13 +36,21 @@ fn mix(mut x: u64) -> u64 {
 
 impl Mem {
     pub fn new(seed: u64) -> Self {
-        Mem { seed, written: BTreeMap::new() }
+        Mem {
+            seed,
+            written: BTreeMap::new(),
+        }
     }
     pub fn byte(&self, a: u64) -> u8 {
-        self.written.get(&a).copied().unwrap_or_else(|| mix(a ^ self.seed.rotate_left(17)) as u8)
+        self.written
+            .get(&a)
+            .copied()
+            .unwrap_or_else(|| mix(a ^ self.seed.rotate_left(17)) as u8)
     }
     pub fn read(&self, a: u64, size: u8) -> u64 {
-        (0..size as u64).fold(0, |v, i| v | (self.byte(a.wrapping_add(i)) as u64) << (8 * i))
+        (0..size as u64).fold(0, |v, i| {
+            v | (self.byte(a.wrapping_add(i)) as u64) << (8 * i)
+        })
     }
     pub fn write(&mut self, a: u64, v: u64, size: u8) {
         for i in 0..size as u64 {
@@ -53,9 +61,22 @@ impl Mem {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    Call { target: u64, args: [u64; 9], sp: u64, lr: u64 },
-    Dispatch { target: u64, args: [u64; 9], sp: u64 },
-    Unhandled { addr: u64, word: u32, regs: [u64; NUM_REGS] },
+    Call {
+        target: u64,
+        args: [u64; 9],
+        sp: u64,
+        lr: u64,
+    },
+    Dispatch {
+        target: u64,
+        args: [u64; 9],
+        sp: u64,
+    },
+    Unhandled {
+        addr: u64,
+        word: u32,
+        regs: [u64; NUM_REGS],
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -99,7 +120,10 @@ pub fn run(f: &Func, mut st: State, mut mem: Mem, max_steps: u64) -> Result<Outc
         Val::T(i) => t[i as usize],
     };
     loop {
-        let b = f.blocks.get(&cur).ok_or_else(|| format!("no block {cur}"))?;
+        let b = f
+            .blocks
+            .get(&cur)
+            .ok_or_else(|| format!("no block {cur}"))?;
         for i in &b.insts {
             steps += 1;
             if steps > max_steps {
@@ -108,14 +132,28 @@ pub fn run(f: &Func, mut st: State, mut mem: Mem, max_steps: u64) -> Result<Outc
             match &i.op {
                 Op::ReadReg { dst, reg } => t[*dst as usize] = st.get(*reg),
                 Op::WriteReg { reg, v: x } => st.r[*reg as usize] = v(&t, *x),
-                Op::Bin { dst, op, w, a, b } => t[*dst as usize] = eval_bin(*op, *w, v(&t, *a), v(&t, *b)),
+                Op::Bin { dst, op, w, a, b } => {
+                    t[*dst as usize] = eval_bin(*op, *w, v(&t, *a), v(&t, *b))
+                }
                 Op::Un { dst, op, w, a } => t[*dst as usize] = eval_un(*op, *w, v(&t, *a)),
-                Op::Ext { dst, a, bits, signed } => t[*dst as usize] = eval_ext(v(&t, *a), *bits, *signed),
-                Op::Cmp { dst, op, w, a, b } => t[*dst as usize] = eval_cmp(*op, *w, v(&t, *a), v(&t, *b)),
+                Op::Ext {
+                    dst,
+                    a,
+                    bits,
+                    signed,
+                } => t[*dst as usize] = eval_ext(v(&t, *a), *bits, *signed),
+                Op::Cmp { dst, op, w, a, b } => {
+                    t[*dst as usize] = eval_cmp(*op, *w, v(&t, *a), v(&t, *b))
+                }
                 Op::Select { dst, c, a, b } => {
                     t[*dst as usize] = if v(&t, *c) != 0 { v(&t, *a) } else { v(&t, *b) }
                 }
-                Op::Load { dst, addr, size, signed } => {
+                Op::Load {
+                    dst,
+                    addr,
+                    size,
+                    signed,
+                } => {
                     let x = mem.read(v(&t, *addr), *size);
                     t[*dst as usize] = eval_ext(x, *size * 8, *signed);
                 }
@@ -124,26 +162,53 @@ pub fn run(f: &Func, mut st: State, mut mem: Mem, max_steps: u64) -> Result<Outc
                     st.r[REG_NZCV as usize] = nzcv_of(*kind, *w, v(&t, *a), v(&t, *b), v(&t, *res))
                 }
                 Op::ReadFlag { dst, f: sel } => t[*dst as usize] = flag_sel(st.get(REG_NZCV), *sel),
-                Op::FlagOf { dst, f: sel, kind, w, a, b, res } => {
-                    t[*dst as usize] = flag_sel(nzcv_of(*kind, *w, v(&t, *a), v(&t, *b), v(&t, *res)), *sel)
+                Op::FlagOf {
+                    dst,
+                    f: sel,
+                    kind,
+                    w,
+                    a,
+                    b,
+                    res,
+                } => {
+                    t[*dst as usize] =
+                        flag_sel(nzcv_of(*kind, *w, v(&t, *a), v(&t, *b), v(&t, *res)), *sel)
                 }
                 Op::Call { target } => {
                     let tg = match target {
                         CallTarget::Direct(a) => *a,
                         CallTarget::Indirect(x) => v(&t, *x),
                     };
-                    trace.push(Event::Call { target: tg, args: args(&st), sp: st.get(REG_SP), lr: st.get(30) });
+                    trace.push(Event::Call {
+                        target: tg,
+                        args: args(&st),
+                        sp: st.get(REG_SP),
+                        lr: st.get(30),
+                    });
                     clobber(&mut st, tg);
                 }
-                Op::Fp { dst, op, ty, a, b, c } => {
-                    t[*dst as usize] = eval_fp(*op, *ty, v(&t, *a), v(&t, *b), v(&t, *c))
-                }
-                Op::Unhandled { addr, word } => trace.push(Event::Unhandled { addr: *addr, word: *word, regs: st.r }),
+                Op::Fp {
+                    dst,
+                    op,
+                    ty,
+                    a,
+                    b,
+                    c,
+                } => t[*dst as usize] = eval_fp(*op, *ty, v(&t, *a), v(&t, *b), v(&t, *c)),
+                Op::Unhandled { addr, word } => trace.push(Event::Unhandled {
+                    addr: *addr,
+                    word: *word,
+                    regs: st.r,
+                }),
             }
         }
         steps += 1;
         let dispatch = |st: &mut State, trace: &mut Vec<Event>, tg: u64| {
-            trace.push(Event::Dispatch { target: tg, args: args(st), sp: st.get(REG_SP) });
+            trace.push(Event::Dispatch {
+                target: tg,
+                args: args(st),
+                sp: st.get(REG_SP),
+            });
             clobber(st, tg);
         };
         match &b.term {
@@ -171,5 +236,10 @@ pub fn run(f: &Func, mut st: State, mut mem: Mem, max_steps: u64) -> Result<Outc
             }
         }
     }
-    Ok(Outcome { state: st, mem, trace, steps })
+    Ok(Outcome {
+        state: st,
+        mem,
+        trace,
+        steps,
+    })
 }

@@ -14,7 +14,9 @@ pub fn regs(r: impl IntoIterator<Item = u8>) -> RegSet {
 
 /// Vector registers `v<n>`: the low halves, plus the high halves when `hi`.
 pub fn vregs(r: std::ops::RangeInclusive<u32>, hi: bool) -> RegSet {
-    r.fold(0, |s, n| s | 1u128 << vreg(n, false) | if hi { 1u128 << vreg(n, true) } else { 0 })
+    r.fold(0, |s, n| {
+        s | 1u128 << vreg(n, false) | if hi { 1u128 << vreg(n, true) } else { 0 }
+    })
 }
 /// High halves of v8-v15 (clobbered by calls: AAPCS64 saves only the low 64 bits).
 pub const VHI_8_15: RegSet = {
@@ -44,8 +46,18 @@ impl Default for AbiConfig {
             // v0-v7 carry FP/SIMD arguments and results; v8-v15 low halves are callee-saved,
             // everything else in the vector file is caller-saved. FPCR is preserved.
             call_uses: regs(0..=8) | regs([REG_SP, 30]) | vregs(0..=7, true) | regs([REG_FPCR]),
-            call_defs: regs(0..=17) | NZCV_BIT | vregs(0..=7, true) | vregs(16..=31, true) | VHI_8_15 | regs([REG_FPSR]),
-            ret_uses: regs(0..=7) | regs(18..=30) | regs([REG_SP]) | vregs(0..=7, true) | vregs(8..=15, false) | regs([REG_FPCR]),
+            call_defs: regs(0..=17)
+                | NZCV_BIT
+                | vregs(0..=7, true)
+                | vregs(16..=31, true)
+                | VHI_8_15
+                | regs([REG_FPSR]),
+            ret_uses: regs(0..=7)
+                | regs(18..=30)
+                | regs([REG_SP])
+                | vregs(0..=7, true)
+                | vregs(8..=15, false)
+                | regs([REG_FPCR]),
         }
     }
 }
@@ -54,7 +66,11 @@ impl AbiConfig {
     /// Everything is live everywhere: DCE removes nothing it cannot prove dead within the
     /// function itself. Use when the calling convention is unknown.
     pub fn conservative() -> Self {
-        AbiConfig { call_uses: ALL_REGS, call_defs: 0, ret_uses: ALL_REGS }
+        AbiConfig {
+            call_uses: ALL_REGS,
+            call_defs: 0,
+            ret_uses: ALL_REGS,
+        }
     }
     fn exit_uses(&self) -> RegSet {
         self.call_uses | (self.ret_uses & !self.call_defs)
@@ -75,7 +91,11 @@ pub fn liveness(f: &Func, abi: &AbiConfig) -> BTreeMap<BlockId, RegSet> {
     loop {
         let mut changed = false;
         for (&id, b) in f.blocks.iter().rev() {
-            let out = b.term.succs().iter().fold(0, |s, x| s | live_in.get(x).copied().unwrap_or(0));
+            let out = b
+                .term
+                .succs()
+                .iter()
+                .fold(0, |s, x| s | live_in.get(x).copied().unwrap_or(0));
             let mut live = out | abi.term_uses(&b.term);
             for i in b.insts.iter().rev() {
                 live = step_back(live, &i.op, abi);
@@ -180,7 +200,15 @@ pub fn lazy_flags(f: &mut Func, abi: &AbiConfig) -> (usize, usize) {
                 Op::Call { .. } | Op::Unhandled { .. } => last = None,
                 Op::ReadFlag { dst, f: sel } => {
                     if let Some((kind, w, a, b2, res)) = last {
-                        i.op = Op::FlagOf { dst, f: sel, kind, w, a, b: b2, res };
+                        i.op = Op::FlagOf {
+                            dst,
+                            f: sel,
+                            kind,
+                            w,
+                            a,
+                            b: b2,
+                            res,
+                        };
                         fwd += 1;
                     }
                 }
@@ -208,7 +236,9 @@ pub fn merge_blocks(f: &mut Func) -> usize {
             }
         }
         let pick = f.blocks.iter().find_map(|(&id, b)| match b.term {
-            Term::Jump(s) if s != id && s != f.entry && preds.get(&s) == Some(&1) && !jt.contains(&s) => {
+            Term::Jump(s)
+                if s != id && s != f.entry && preds.get(&s) == Some(&1) && !jt.contains(&s) =>
+            {
                 Some((id, s))
             }
             _ => None,
@@ -246,14 +276,44 @@ pub fn fold_constants(f: &mut Func, _abi: &AbiConfig) -> (usize, usize) {
             }
             let value: Option<Val> = match &i.op {
                 Op::ReadReg { reg, .. } => known[*reg as usize].map(Val::C),
-                Op::Bin { op, w, a: Val::C(a), b: Val::C(c), .. } => Some(Val::C(eval_bin(*op, *w, *a, *c))),
-                Op::Un { op, w, a: Val::C(a), .. } => Some(Val::C(eval_un(*op, *w, *a))),
-                Op::Ext { a: Val::C(a), bits, signed, .. } => Some(Val::C(eval_ext(*a, *bits, *signed))),
-                Op::Cmp { op, w, a: Val::C(a), b: Val::C(c), .. } => Some(Val::C(eval_cmp(*op, *w, *a, *c))),
-                Op::Select { c: Val::C(c), a, b, .. } => Some(if *c != 0 { *a } else { *b }),
-                Op::FlagOf { f: sel, kind, w, a: Val::C(a), b: Val::C(c), res: Val::C(r), .. } => {
-                    Some(Val::C(flag_sel(nzcv_of(*kind, *w, *a, *c, *r), *sel)))
-                }
+                Op::Bin {
+                    op,
+                    w,
+                    a: Val::C(a),
+                    b: Val::C(c),
+                    ..
+                } => Some(Val::C(eval_bin(*op, *w, *a, *c))),
+                Op::Un {
+                    op,
+                    w,
+                    a: Val::C(a),
+                    ..
+                } => Some(Val::C(eval_un(*op, *w, *a))),
+                Op::Ext {
+                    a: Val::C(a),
+                    bits,
+                    signed,
+                    ..
+                } => Some(Val::C(eval_ext(*a, *bits, *signed))),
+                Op::Cmp {
+                    op,
+                    w,
+                    a: Val::C(a),
+                    b: Val::C(c),
+                    ..
+                } => Some(Val::C(eval_cmp(*op, *w, *a, *c))),
+                Op::Select {
+                    c: Val::C(c), a, b, ..
+                } => Some(if *c != 0 { *a } else { *b }),
+                Op::FlagOf {
+                    f: sel,
+                    kind,
+                    w,
+                    a: Val::C(a),
+                    b: Val::C(c),
+                    res: Val::C(r),
+                    ..
+                } => Some(Val::C(flag_sel(nzcv_of(*kind, *w, *a, *c, *r), *sel))),
                 _ => None,
             };
             if let (Some(v), Some(d)) = (value, i.op.dst()) {
@@ -266,7 +326,12 @@ pub fn fold_constants(f: &mut Func, _abi: &AbiConfig) -> (usize, usize) {
                 // A callee may clobber any register as far as constants go (the ABI set is only
                 // trusted for liveness), so nothing stays known across a call.
                 Op::Call { .. } | Op::Unhandled { .. } => known = [None; NUM_REGS],
-                Op::Load { addr: Val::C(_), .. } | Op::Store { addr: Val::C(_), .. } if !addr_was_const => addrs += 1,
+                Op::Load {
+                    addr: Val::C(_), ..
+                }
+                | Op::Store {
+                    addr: Val::C(_), ..
+                } if !addr_was_const => addrs += 1,
                 _ => {}
             }
             out.push(i);
@@ -280,11 +345,18 @@ pub fn fold_constants(f: &mut Func, _abi: &AbiConfig) -> (usize, usize) {
             }
         }
         match b.term.clone() {
-            Term::Br { c: Val::C(c), t, f: fl } => {
+            Term::Br {
+                c: Val::C(c),
+                t,
+                f: fl,
+            } => {
                 b.term = Term::Jump(if c != 0 { t } else { fl });
                 folded += 1;
             }
-            Term::Switch { v: Val::C(v), cases } => {
+            Term::Switch {
+                v: Val::C(v),
+                cases,
+            } => {
                 if let Some(&(_, t)) = cases.iter().find(|c| c.0 == v) {
                     b.term = Term::Jump(t);
                     folded += 1;
@@ -332,7 +404,11 @@ pub struct PassStats {
 
 /// The full pipeline in its fixed order.
 pub fn optimize(f: &mut Func, abi: &AbiConfig) -> PassStats {
-    let mut s = PassStats { blocks_before: f.blocks.len(), ops_before: f.op_count(), ..Default::default() };
+    let mut s = PassStats {
+        blocks_before: f.blocks.len(),
+        ops_before: f.op_count(),
+        ..Default::default()
+    };
     s.merged = merge_blocks(f);
     let (c, a) = fold_constants(f, abi);
     s.consts_folded = c;

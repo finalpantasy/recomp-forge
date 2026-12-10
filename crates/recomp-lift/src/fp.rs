@@ -48,9 +48,15 @@ pub enum FpOp {
     /// FCVT between precisions: `ty` is the destination, the source is the other one.
     Cvt,
     /// FCVTZS/FCVTZU: round toward zero, saturating, NaN gives 0. Result zero-extended.
-    ToInt { bits: u8, signed: bool },
+    ToInt {
+        bits: u8,
+        signed: bool,
+    },
     /// SCVTF/UCVTF from the low `bits` of `a`, round to nearest even.
-    FromInt { bits: u8, signed: bool },
+    FromInt {
+        bits: u8,
+        signed: bool,
+    },
 }
 
 impl FpOp {
@@ -91,9 +97,15 @@ pub fn recip_estimate(a: u64) -> u64 {
 
 /// RecipSqrtEstimate(): input 128..511, result 256..511.
 pub fn rsqrt_estimate(a: u64) -> u64 {
-    let a = if a < 256 { a * 2 + 1 } else { ((a >> 1) << 1) * 2 + 2 };
+    let a = if a < 256 {
+        a * 2 + 1
+    } else {
+        ((a >> 1) << 1) * 2 + 2
+    };
     // b = largest b with a*(b+1)^2 < 2^28, at least 512; start just below the real root.
-    let mut b = ((((1u64 << 28) as f64) / a as f64).sqrt() as u64).saturating_sub(2).max(512);
+    let mut b = ((((1u64 << 28) as f64) / a as f64).sqrt() as u64)
+        .saturating_sub(2)
+        .max(512);
     while a * (b + 1) * (b + 1) < (1 << 28) {
         b += 1;
     }
@@ -137,8 +149,16 @@ fn rsqrt_scaled(frac52: u64, exp: i64, is32: bool) -> u64 {
         }
         fraction = (fraction << 1) & M52;
     }
-    let scaled = if exp & 1 == 0 { 256 | (fraction >> 44) & 0xff } else { 128 | (fraction >> 45) & 0x7f };
-    let rexp = if is32 { (380 - exp) / 2 } else { (3068 - exp) / 2 };
+    let scaled = if exp & 1 == 0 {
+        256 | (fraction >> 44) & 0xff
+    } else {
+        128 | (fraction >> 45) & 0x7f
+    };
+    let rexp = if is32 {
+        (380 - exp) / 2
+    } else {
+        (3068 - exp) / 2
+    };
     let est = rsqrt_estimate(scaled);
     if is32 {
         (rexp as u64 & 0xff) << 23 | (est & 0xff) << 15
@@ -155,10 +175,17 @@ macro_rules! fp_width {
             let isnan = |x: $u| (x & !SIGN) > INF;
             let issnan = |x: $u| isnan(x) && x & $qbit == 0;
             let nans = |xs: &[$u]| -> Option<$u> {
-                xs.iter().find(|&&x| issnan(x)).map(|&x| x | $qbit).or_else(|| xs.iter().find(|&&x| isnan(x)).copied())
+                xs.iter()
+                    .find(|&&x| issnan(x))
+                    .map(|&x| x | $qbit)
+                    .or_else(|| xs.iter().find(|&&x| isnan(x)).copied())
             };
             let (ua, ub, uc) = (a as $u, b as $u, c as $u);
-            let (fa, fb, fc) = (<$f>::from_bits(ua), <$f>::from_bits(ub), <$f>::from_bits(uc));
+            let (fa, fb, fc) = (
+                <$f>::from_bits(ua),
+                <$f>::from_bits(ub),
+                <$f>::from_bits(uc),
+            );
             let fix = |r: $f| -> u64 {
                 let u = r.to_bits();
                 (if isnan(u) { $dnan } else { u }) as u64
@@ -169,7 +196,8 @@ macro_rules! fp_width {
                     None => fix(f()),
                 }
             };
-            let inf_zero = |x: $f, y: $f| (x.is_infinite() && y == 0.0) || (x == 0.0 && y.is_infinite());
+            let inf_zero =
+                |x: $f, y: $f| (x.is_infinite() && y == 0.0) || (x == 0.0 && y.is_infinite());
             let exp = ((ua >> $fbits) as u64 & ((1 << $ebits) - 1)) as i64;
             let frac52 = ((ua as u64) & ((1u64 << $fbits) - 1)) << (52 - $fbits);
             let sign = (ua >> ($bits - 1)) as u64;
@@ -178,14 +206,34 @@ macro_rules! fp_width {
                 FpOp::Sub => two(&|| fa - fb),
                 FpOp::Mul => two(&|| fa * fb),
                 FpOp::Div => two(&|| fa / fb),
-                FpOp::Max => two(&|| if fa == fb { <$f>::from_bits(ua & ub) } else if fa > fb { fa } else { fb }),
-                FpOp::Min => two(&|| if fa == fb { <$f>::from_bits(ua | ub) } else if fa < fb { fa } else { fb }),
+                FpOp::Max => two(&|| {
+                    if fa == fb {
+                        <$f>::from_bits(ua & ub)
+                    } else if fa > fb {
+                        fa
+                    } else {
+                        fb
+                    }
+                }),
+                FpOp::Min => two(&|| {
+                    if fa == fb {
+                        <$f>::from_bits(ua | ub)
+                    } else if fa < fb {
+                        fa
+                    } else {
+                        fb
+                    }
+                }),
                 FpOp::MaxNm | FpOp::MinNm => {
                     let q = |x: $u| isnan(x) && !issnan(x);
                     let fill: $u = if op == FpOp::MaxNm { INF | SIGN } else { INF };
                     let x = if q(ua) && !q(ub) { fill } else { ua };
                     let y = if q(ub) && !q(ua) { fill } else { ub };
-                    let base = if op == FpOp::MaxNm { FpOp::Max } else { FpOp::Min };
+                    let base = if op == FpOp::MaxNm {
+                        FpOp::Max
+                    } else {
+                        FpOp::Min
+                    };
                     $name(base, x as u64, y as u64, 0)
                 }
                 FpOp::MulAdd => match nans(&[ua, ub, uc]) {
@@ -202,10 +250,20 @@ macro_rules! fp_width {
                     match nans(&[na, ub]) {
                         Some(n) => n as u64,
                         None if inf_zero(fa, fb) => {
-                            (if op == FpOp::RecipStep { (2.0 as $f).to_bits() } else { (1.5 as $f).to_bits() }) as u64
+                            (if op == FpOp::RecipStep {
+                                (2.0 as $f).to_bits()
+                            } else {
+                                (1.5 as $f).to_bits()
+                            }) as u64
                         }
-                        None if op == FpOp::RecipStep => fix((<$f>::from_bits(na)).mul_add(fb, 2.0)),
-                        None => fix(rsqrt_step_round(<$f>::from_bits(na) as f64, fb as f64, $bits == 32) as $f),
+                        None if op == FpOp::RecipStep => {
+                            fix((<$f>::from_bits(na)).mul_add(fb, 2.0))
+                        }
+                        None => fix(rsqrt_step_round(
+                            <$f>::from_bits(na) as f64,
+                            fb as f64,
+                            $bits == 32,
+                        ) as $f),
                     }
                 }
                 FpOp::RecipEst => {
@@ -247,12 +305,24 @@ macro_rules! fp_width {
                     }
                 }
                 FpOp::Cvt => cvt(a, $bits == 32),
-                FpOp::ToInt { bits: 32, signed: true } => fa as i32 as u32 as u64,
-                FpOp::ToInt { bits: 32, signed: false } => fa as u32 as u64,
+                FpOp::ToInt {
+                    bits: 32,
+                    signed: true,
+                } => fa as i32 as u32 as u64,
+                FpOp::ToInt {
+                    bits: 32,
+                    signed: false,
+                } => fa as u32 as u64,
                 FpOp::ToInt { signed: true, .. } => fa as i64 as u64,
                 FpOp::ToInt { .. } => fa as u64,
-                FpOp::FromInt { bits: 32, signed: true } => (a as u32 as i32 as $f).to_bits() as u64,
-                FpOp::FromInt { bits: 32, signed: false } => (a as u32 as $f).to_bits() as u64,
+                FpOp::FromInt {
+                    bits: 32,
+                    signed: true,
+                } => (a as u32 as i32 as $f).to_bits() as u64,
+                FpOp::FromInt {
+                    bits: 32,
+                    signed: false,
+                } => (a as u32 as $f).to_bits() as u64,
                 FpOp::FromInt { signed: true, .. } => (a as i64 as $f).to_bits() as u64,
                 FpOp::FromInt { .. } => (a as $f).to_bits() as u64,
             }
@@ -290,13 +360,40 @@ fn cvt(a: u64, to32: bool) -> u64 {
     }
 }
 
-fp_width!(fp32, f32, u32, 32, 0x0040_0000u32, 0x7fc0_0000u32, 23, 8, 1u32 << 21);
-fp_width!(fp64, f64, u64, 64, 0x0008_0000_0000_0000u64, 0x7ff8_0000_0000_0000u64, 52, 11, 1u64 << 50);
+fp_width!(
+    fp32,
+    f32,
+    u32,
+    32,
+    0x0040_0000u32,
+    0x7fc0_0000u32,
+    23,
+    8,
+    1u32 << 21
+);
+fp_width!(
+    fp64,
+    f64,
+    u64,
+    64,
+    0x0008_0000_0000_0000u64,
+    0x7ff8_0000_0000_0000u64,
+    52,
+    11,
+    1u64 << 50
+);
 
 /// Evaluate one FP op on 64-bit IR values.
 pub fn eval_fp(op: FpOp, ty: FTy, a: u64, b: u64, c: u64) -> u64 {
     match ty {
-        FTy::S => fp32(op, a, b, c) & if matches!(op, FpOp::ToInt { bits: 64, .. } | FpOp::Cvt) { u64::MAX } else { 0xffff_ffff },
+        FTy::S => {
+            fp32(op, a, b, c)
+                & if matches!(op, FpOp::ToInt { bits: 64, .. } | FpOp::Cvt) {
+                    u64::MAX
+                } else {
+                    0xffff_ffff
+                }
+        }
         FTy::D => fp64(op, a, b, c),
         FTy::S2 if op == FpOp::AddPair => fp32(op, a, 0, 0) & 0xffff_ffff,
         FTy::S2 => {

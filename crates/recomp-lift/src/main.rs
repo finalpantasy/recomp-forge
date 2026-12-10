@@ -39,7 +39,11 @@ fn main() -> Result<()> {
         .iter()
         .map(|s| s.parse::<Addr>().map(|x| x.0).map_err(anyhow::Error::from))
         .collect::<Result<_>>()?;
-    let abi = if a.conservative_abi { AbiConfig::conservative() } else { AbiConfig::default() };
+    let abi = if a.conservative_abi {
+        AbiConfig::conservative()
+    } else {
+        AbiConfig::default()
+    };
     let (funcs, stats) = lift_program(&img, &prog, &select, !a.no_opt, &abi)?;
     std::fs::create_dir_all(&a.out).with_context(|| format!("creating {}", a.out.display()))?;
     match a.lang.as_str() {

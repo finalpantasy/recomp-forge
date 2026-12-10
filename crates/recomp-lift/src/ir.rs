@@ -154,30 +154,101 @@ pub enum CallTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op {
-    ReadReg { dst: Temp, reg: u8 },
-    WriteReg { reg: u8, v: Val },
-    Bin { dst: Temp, op: BinOp, w: W, a: Val, b: Val },
-    Un { dst: Temp, op: UnOp, w: W, a: Val },
+    ReadReg {
+        dst: Temp,
+        reg: u8,
+    },
+    WriteReg {
+        reg: u8,
+        v: Val,
+    },
+    Bin {
+        dst: Temp,
+        op: BinOp,
+        w: W,
+        a: Val,
+        b: Val,
+    },
+    Un {
+        dst: Temp,
+        op: UnOp,
+        w: W,
+        a: Val,
+    },
     /// Take the low `bits` of `a` and zero- or sign-extend to 64 bits.
-    Ext { dst: Temp, a: Val, bits: u8, signed: bool },
-    Cmp { dst: Temp, op: CmpOp, w: W, a: Val, b: Val },
+    Ext {
+        dst: Temp,
+        a: Val,
+        bits: u8,
+        signed: bool,
+    },
+    Cmp {
+        dst: Temp,
+        op: CmpOp,
+        w: W,
+        a: Val,
+        b: Val,
+    },
     /// `c != 0 ? a : b`
-    Select { dst: Temp, c: Val, a: Val, b: Val },
+    Select {
+        dst: Temp,
+        c: Val,
+        a: Val,
+        b: Val,
+    },
     /// Little-endian load of `size` bytes, extended to 64 bits.
-    Load { dst: Temp, addr: Val, size: u8, signed: bool },
-    Store { addr: Val, v: Val, size: u8 },
+    Load {
+        dst: Temp,
+        addr: Val,
+        size: u8,
+        signed: bool,
+    },
+    Store {
+        addr: Val,
+        v: Val,
+        size: u8,
+    },
     /// Lazy flag definition: records the operands; writes REG_NZCV.
-    SetFlags { kind: FlagKind, w: W, a: Val, b: Val, res: Val },
+    SetFlags {
+        kind: FlagKind,
+        w: W,
+        a: Val,
+        b: Val,
+        res: Val,
+    },
     /// Reads REG_NZCV.
-    ReadFlag { dst: Temp, f: FlagSel },
+    ReadFlag {
+        dst: Temp,
+        f: FlagSel,
+    },
     /// A flag computed straight from the operands of a known SetFlags (no register read).
-    FlagOf { dst: Temp, f: FlagSel, kind: FlagKind, w: W, a: Val, b: Val, res: Val },
+    FlagOf {
+        dst: Temp,
+        f: FlagSel,
+        kind: FlagKind,
+        w: W,
+        a: Val,
+        b: Val,
+        res: Val,
+    },
     /// Call that returns here. The ABI decides which registers it reads and clobbers.
-    Call { target: CallTarget },
+    Call {
+        target: CallTarget,
+    },
     /// Unknown instruction: runtime trap that may read and write any state.
-    Unhandled { addr: u64, word: u32 },
+    Unhandled {
+        addr: u64,
+        word: u32,
+    },
     /// Floating-point operation on bit patterns (see [`FpOp`], [`FTy`] and [`eval_fp`]).
-    Fp { dst: Temp, op: FpOp, ty: FTy, a: Val, b: Val, c: Val },
+    Fp {
+        dst: Temp,
+        op: FpOp,
+        ty: FTy,
+        a: Val,
+        b: Val,
+        c: Val,
+    },
 }
 
 impl Op {
@@ -237,10 +308,17 @@ pub struct Inst {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Term {
     Jump(BlockId),
-    Br { c: Val, t: BlockId, f: BlockId },
+    Br {
+        c: Val,
+        t: BlockId,
+        f: BlockId,
+    },
     /// Recovered jump table: compare the target address against each case; anything else
     /// goes to the runtime dispatcher and the function returns.
-    Switch { v: Val, cases: Vec<(u64, BlockId)> },
+    Switch {
+        v: Val,
+        cases: Vec<(u64, BlockId)>,
+    },
     Return,
     /// Unresolved indirect jump: runtime dispatch, then return.
     Dispatch(Val),
@@ -309,7 +387,11 @@ impl Func {
         self.blocks.values().map(|b| b.insts.len()).sum()
     }
     pub fn count_ops(&self, pred: impl Fn(&Op) -> bool) -> usize {
-        self.blocks.values().flat_map(|b| b.insts.iter()).filter(|i| pred(&i.op)).count()
+        self.blocks
+            .values()
+            .flat_map(|b| b.insts.iter())
+            .filter(|i| pred(&i.op))
+            .count()
     }
 }
 
@@ -401,7 +483,9 @@ pub fn eval_un(op: UnOp, w: W, a: u64) -> u64 {
             W::W64 => a.swap_bytes(),
             W::W32 => (a as u32).swap_bytes() as u64,
         },
-        UnOp::Rev16 => (((a >> 8) & 0x00ff_00ff_00ff_00ff) | ((a & 0x00ff_00ff_00ff_00ff) << 8)) & w.mask(),
+        UnOp::Rev16 => {
+            (((a >> 8) & 0x00ff_00ff_00ff_00ff) | ((a & 0x00ff_00ff_00ff_00ff) << 8)) & w.mask()
+        }
         UnOp::Rev32 => {
             let lo = (a as u32).swap_bytes() as u64;
             match w {
@@ -446,7 +530,11 @@ pub fn nzcv_of(kind: FlagKind, w: W, a: u64, b: u64, res: u64) -> u64 {
         FlagKind::Raw => return a & 0xf000_0000,
         FlagKind::Add => {
             let r = a.wrapping_add(b) & m;
-            (r, (a as u128 + b as u128) > m as u128, (a ^ r) & (b ^ r) & sign != 0)
+            (
+                r,
+                (a as u128 + b as u128) > m as u128,
+                (a ^ r) & (b ^ r) & sign != 0,
+            )
         }
         FlagKind::Sub => {
             let r = a.wrapping_sub(b) & m;
@@ -456,7 +544,11 @@ pub fn nzcv_of(kind: FlagKind, w: W, a: u64, b: u64, res: u64) -> u64 {
         FlagKind::Adc => {
             let cin = res & 1;
             let r = a.wrapping_add(b).wrapping_add(cin) & m;
-            (r, (a as u128 + b as u128 + cin as u128) > m as u128, (a ^ r) & (b ^ r) & sign != 0)
+            (
+                r,
+                (a as u128 + b as u128 + cin as u128) > m as u128,
+                (a ^ r) & (b ^ r) & sign != 0,
+            )
         }
     };
     ((r & sign != 0) as u64) << 31 | ((r == 0) as u64) << 30 | (c as u64) << 29 | (v as u64) << 28
@@ -496,5 +588,6 @@ pub fn flag_sel(nzcv: u64, f: FlagSel) -> u64 {
     }
 }
 
-pub const COND_NAMES: [&str; 16] =
-    ["eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"];
+pub const COND_NAMES: [&str; 16] = [
+    "eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv",
+];

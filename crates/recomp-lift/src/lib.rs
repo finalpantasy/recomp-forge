@@ -7,8 +7,8 @@
 
 pub mod a64;
 pub mod c_backend;
-pub mod interp;
 pub mod fp;
+pub mod interp;
 pub mod ir;
 pub mod passes;
 pub mod rust_backend;
@@ -79,7 +79,10 @@ pub fn lift_program(
     abi: &passes::AbiConfig,
 ) -> Result<(Vec<ir::Func>, Stats)> {
     if prog.arch != Arch::Aarch64 {
-        bail!("only the AArch64 frontend exists so far (program arch {:?})", prog.arch);
+        bail!(
+            "only the AArch64 frontend exists so far (program arch {:?})",
+            prog.arch
+        );
     }
     let mut stats = Stats::default();
     let mut out = Vec::new();
@@ -107,7 +110,10 @@ pub fn lift_program(
                 ..Default::default()
             };
             passes::sweep_temps(&mut func);
-            stats.add(&passes::PassStats { ops_after: func.op_count(), ..p });
+            stats.add(&passes::PassStats {
+                ops_after: func.op_count(),
+                ..p
+            });
         }
         out.push(func);
     }

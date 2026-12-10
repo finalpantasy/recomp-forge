@@ -111,7 +111,11 @@ fn reg(r: u8) -> String {
 
 fn bin(op: BinOp, w: W, a: &str, b: &str) -> String {
     let bits = w.bits();
-    let m = if w == W::W64 { String::new() } else { " & 0xffff_ffff".into() };
+    let m = if w == W::W64 {
+        String::new()
+    } else {
+        " & 0xffff_ffff".into()
+    };
     match op {
         BinOp::Add => format!("{a}.wrapping_add({b}){m}"),
         BinOp::Sub => format!("{a}.wrapping_sub({b}){m}"),
@@ -128,13 +132,19 @@ fn bin(op: BinOp, w: W, a: &str, b: &str) -> String {
         BinOp::UMulH if bits == 64 => format!("umulh({a}, {b})"),
         BinOp::SMulH if bits == 64 => format!("smulh({a}, {b})"),
         BinOp::UMulH => format!("(({a} & 0xffff_ffff) * ({b} & 0xffff_ffff)) >> 32"),
-        BinOp::SMulH => format!("(((sx({a}, 32) as i64 * sx({b}, 32) as i64) >> 32) as u64) & 0xffff_ffff"),
+        BinOp::SMulH => {
+            format!("(((sx({a}, 32) as i64 * sx({b}, 32) as i64) >> 32) as u64) & 0xffff_ffff")
+        }
     }
 }
 
 fn cmp(op: CmpOp, w: W, a: &str, b: &str) -> String {
     let bits = w.bits();
-    let (u, s) = if w == W::W64 { ("u64", "i64") } else { ("u32", "i32") };
+    let (u, s) = if w == W::W64 {
+        ("u64", "i64")
+    } else {
+        ("u32", "i32")
+    };
     let (o, signed) = match op {
         CmpOp::Eq => ("==", false),
         CmpOp::Ne => ("!=", false),
@@ -189,16 +199,38 @@ fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
     match op {
         Op::ReadReg { dst, reg: r } if (REG_V0..REG_FPCR).contains(r) => {
             let (n, o) = ((r - REG_V0) / 2, (r - REG_V0) % 2 * 8);
-            format!("{}u64::from_le_bytes(r.v[{n}][{o}..{}].try_into().unwrap());", d(dst), o + 8)
+            format!(
+                "{}u64::from_le_bytes(r.v[{n}][{o}..{}].try_into().unwrap());",
+                d(dst),
+                o + 8
+            )
         }
         Op::WriteReg { reg: r, v } if (REG_V0..REG_FPCR).contains(r) => {
             let (n, o) = ((r - REG_V0) / 2, (r - REG_V0) % 2 * 8);
-            format!("r.v[{n}][{o}..{}].copy_from_slice(&({}).to_le_bytes());", o + 8, val(*v))
+            format!(
+                "r.v[{n}][{o}..{}].copy_from_slice(&({}).to_le_bytes());",
+                o + 8,
+                val(*v)
+            )
         }
-        Op::WriteReg { reg: r @ (REG_FPCR | REG_FPSR), v } => {
-            format!("r.{} = {} as u32;", if *r == REG_FPCR { "fpcr" } else { "fpsr" }, val(*v))
+        Op::WriteReg {
+            reg: r @ (REG_FPCR | REG_FPSR),
+            v,
+        } => {
+            format!(
+                "r.{} = {} as u32;",
+                if *r == REG_FPCR { "fpcr" } else { "fpsr" },
+                val(*v)
+            )
         }
-        Op::Fp { dst, op, ty, a, b, c } => format!(
+        Op::Fp {
+            dst,
+            op,
+            ty,
+            a,
+            b,
+            c,
+        } => format!(
             "{}rf_fpop({}, {}, {}, {}, {});",
             d(dst),
             op.code(),
@@ -223,7 +255,12 @@ fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
             };
             format!("{}({e}) & 0x{:x};", d(dst), w.mask())
         }
-        Op::Ext { dst, a, bits, signed } => {
+        Op::Ext {
+            dst,
+            a,
+            bits,
+            signed,
+        } => {
             let e = match (*bits, *signed) {
                 (64, _) => val(*a),
                 (b, true) => format!("sx({}, {b})", val(*a)),
@@ -232,8 +269,19 @@ fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
             format!("{}{e};", d(dst))
         }
         Op::Cmp { dst, op, w, a, b } => format!("{}{};", d(dst), cmp(*op, *w, &val(*a), &val(*b))),
-        Op::Select { dst, c, a, b } => format!("{}if {} != 0 {{ {} }} else {{ {} }};", d(dst), val(*c), val(*a), val(*b)),
-        Op::Load { dst, addr, size, signed } => {
+        Op::Select { dst, c, a, b } => format!(
+            "{}if {} != 0 {{ {} }} else {{ {} }};",
+            d(dst),
+            val(*c),
+            val(*a),
+            val(*b)
+        ),
+        Op::Load {
+            dst,
+            addr,
+            size,
+            signed,
+        } => {
             let l = format!("ld(m, {}, {size})", val(*addr));
             if *signed && *size < 8 {
                 format!("{}sx({l}, {});", d(dst), *size * 8)
@@ -243,21 +291,46 @@ fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
         }
         Op::Store { addr, v, size } => format!("st(m, {}, {}, {size});", val(*addr), val(*v)),
         Op::SetFlags { kind, w, a, b, res } => {
-            format!("r.nzcv = {};", nzcv_expr(*kind, *w, &val(*a), &val(*b), &val(*res)))
+            format!(
+                "r.nzcv = {};",
+                nzcv_expr(*kind, *w, &val(*a), &val(*b), &val(*res))
+            )
         }
         Op::ReadFlag { dst, f } => format!("{}{};", d(dst), sel_expr("r.nzcv", *f)),
-        Op::FlagOf { dst, f, kind, w, a, b, res } => {
-            format!("{}{};", d(dst), sel_expr(&nzcv_expr(*kind, *w, &val(*a), &val(*b), &val(*res)), *f))
+        Op::FlagOf {
+            dst,
+            f,
+            kind,
+            w,
+            a,
+            b,
+            res,
+        } => {
+            format!(
+                "{}{};",
+                d(dst),
+                sel_expr(&nzcv_expr(*kind, *w, &val(*a), &val(*b), &val(*res)), *f)
+            )
         }
-        Op::Call { target: CallTarget::Direct(t) } => call_stmt(*t, lifted),
-        Op::Call { target: CallTarget::Indirect(v) } => format!("rf_dispatch(r, m, {});", val(*v)),
-        Op::Unhandled { addr, word } => format!("r.pc = 0x{addr:x}; rf_unhandled(r, m, 0x{addr:x}, 0x{word:08x});"),
+        Op::Call {
+            target: CallTarget::Direct(t),
+        } => call_stmt(*t, lifted),
+        Op::Call {
+            target: CallTarget::Indirect(v),
+        } => format!("rf_dispatch(r, m, {});", val(*v)),
+        Op::Unhandled { addr, word } => {
+            format!("r.pc = 0x{addr:x}; rf_unhandled(r, m, 0x{addr:x}, 0x{word:08x});")
+        }
     }
 }
 
 pub fn emit_function(f: &Func, lifted: &BTreeMap<u64, String>, out: &mut String) {
     let _ = writeln!(out, "/// Guest function 0x{:x}.", f.entry_addr);
-    let _ = writeln!(out, "pub unsafe fn {}(r: &mut GuestRegsA64, m: &mut GuestMem) {{", f.name);
+    let _ = writeln!(
+        out,
+        "pub unsafe fn {}(r: &mut GuestRegsA64, m: &mut GuestMem) {{",
+        f.name
+    );
     let _ = writeln!(out, "    let mut blk: u32 = {};", f.entry);
     let _ = writeln!(out, "    loop {{");
     let _ = writeln!(out, "        match blk {{");
@@ -276,7 +349,10 @@ pub fn emit_function(f: &Func, lifted: &BTreeMap<u64, String>, out: &mut String)
         }
         let t = match &b.term {
             Term::Jump(t) => format!("blk = {t}; continue;"),
-            Term::Br { c, t, f: fl } => format!("blk = if {} != 0 {{ {t} }} else {{ {fl} }}; continue;", val(*c)),
+            Term::Br { c, t, f: fl } => format!(
+                "blk = if {} != 0 {{ {t} }} else {{ {fl} }}; continue;",
+                val(*c)
+            ),
             Term::Switch { v, cases } => {
                 let mut s = format!("match {} {{ ", val(*v));
                 for (a, t) in cases {
@@ -299,7 +375,10 @@ pub fn emit_function(f: &Func, lifted: &BTreeMap<u64, String>, out: &mut String)
 }
 
 pub fn emit_unit(funcs: &[Func]) -> String {
-    let lifted: BTreeMap<u64, String> = funcs.iter().map(|f| (f.entry_addr, f.name.clone())).collect();
+    let lifted: BTreeMap<u64, String> = funcs
+        .iter()
+        .map(|f| (f.entry_addr, f.name.clone()))
+        .collect();
     let mut out = String::from(PRELUDE);
     out.push('\n');
     for f in funcs {

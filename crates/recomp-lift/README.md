@@ -145,5 +145,5 @@ matrix-vector, lerp, three clamps, eight int<->float conversions, FCVT both ways
 reciprocal Newton steps in f32 and f64, vector arithmetic, shuffles, horizontal sum, 2D
 math, vector conversions) with clang for AArch64, lifts them, builds the C as a host DLL
 and diffs each against Unicorn with `recomp-oracle` on 2,000 random inputs (NaN payloads,
-signaling NaNs, infinities, denormals, -0). Clang dir: `RECOMP_CLANG_DIR`, else
-`A:/dev/toolchains/llvm-mingw/bin`; skipped with a note when missing.
+signaling NaNs, infinities, denormals, -0). Clang dir: `RECOMP_CLANG_DIR`, else the first
+PATH directory holding clang; skipped with a note when missing.

@@ -41,10 +41,17 @@ fn ones(n: u32) -> u64 {
 
 impl Lb {
     pub fn new(next_temp: Temp) -> Self {
-        Lb { insts: Vec::new(), next_temp, addr: 0 }
+        Lb {
+            insts: Vec::new(),
+            next_temp,
+            addr: 0,
+        }
     }
     fn push(&mut self, op: Op) {
-        self.insts.push(Inst { addr: self.addr, op });
+        self.insts.push(Inst {
+            addr: self.addr,
+            op,
+        });
     }
     fn t(&mut self) -> Temp {
         let t = self.next_temp;
@@ -78,7 +85,12 @@ impl Lb {
     }
     fn ext(&mut self, a: Val, bits: u8, signed: bool) -> Val {
         let dst = self.t();
-        self.push(Op::Ext { dst, a, bits, signed });
+        self.push(Op::Ext {
+            dst,
+            a,
+            bits,
+            signed,
+        });
         Val::T(dst)
     }
     fn cmp(&mut self, op: CmpOp, w: W, a: Val, b: Val) -> Val {
@@ -93,7 +105,12 @@ impl Lb {
     }
     fn load(&mut self, addr: Val, size: u8, signed: bool) -> Val {
         let dst = self.t();
-        self.push(Op::Load { dst, addr, size, signed });
+        self.push(Op::Load {
+            dst,
+            addr,
+            size,
+            signed,
+        });
         Val::T(dst)
     }
     fn store(&mut self, addr: Val, v: Val, size: u8) {
@@ -128,7 +145,9 @@ fn rn(n: u32, sf: bool, sp: bool) -> String {
 }
 
 const SHIFT: [&str; 4] = ["lsl", "lsr", "asr", "ror"];
-const EXTEND: [&str; 8] = ["uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx"];
+const EXTEND: [&str; 8] = [
+    "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx",
+];
 
 /// DecodeBitMasks() for logical immediates (wmask only).
 pub fn decode_bit_masks(n: u32, imms: u32, immr: u32, w64: bool) -> Option<u64> {
@@ -148,7 +167,11 @@ pub fn decode_bit_masks(n: u32, imms: u32, immr: u32, w64: bool) -> Option<u64> 
     }
     let esize = 1u32 << len;
     let welem = ones(s + 1);
-    let elem = if r == 0 { welem } else { ((welem >> r) | (welem << (esize - r))) & ones(esize) };
+    let elem = if r == 0 {
+        welem
+    } else {
+        ((welem >> r) | (welem << (esize - r))) & ones(esize)
+    };
     let mut v = 0u64;
     let mut i = 0;
     while i < 64 {
@@ -191,7 +214,14 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
     // PAC hints (PACIASP/AUTIASP...) are treated as no-ops: a signed LR is authenticated by
     // the matching hint before use, so dropping both keeps the integer state the same.
     if w & 0xffff_f01f == 0xd503_201f {
-        return Some((if w == 0xd503_201f { "nop".into() } else { format!("hint #{}", bits(w, 5, 7)) }, n));
+        return Some((
+            if w == 0xd503_201f {
+                "nop".into()
+            } else {
+                format!("hint #{}", bits(w, 5, 7))
+            },
+            n,
+        ));
     }
     if w & 0xffff_f01f == 0xd503_301f {
         let name = match bits(w, 5, 3) {
@@ -229,23 +259,44 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
             let s = bits(w, 29, 1) == 1;
             let imm = (bits(w, 10, 12) as u64) << (12 * bits(w, 22, 1));
             let a = b.rd(rn_, true);
-            let res = b.bin(if op_sub { BinOp::Sub } else { BinOp::Add }, wd, a, Val::C(imm));
+            let res = b.bin(
+                if op_sub { BinOp::Sub } else { BinOp::Add },
+                wd,
+                a,
+                Val::C(imm),
+            );
             if s {
-                b.setflags(if op_sub { FlagKind::Sub } else { FlagKind::Add }, wd, a, Val::C(imm), res);
+                b.setflags(
+                    if op_sub { FlagKind::Sub } else { FlagKind::Add },
+                    wd,
+                    a,
+                    Val::C(imm),
+                    res,
+                );
             }
             b.wr(rd_, !s, res);
             let m = match (op_sub, s, rd_ == 31) {
-                (true, true, true) => return Some((format!("cmp {}, #0x{imm:x}", rn(rn_, sf, true)), n)),
-                (false, true, true) => return Some((format!("cmn {}, #0x{imm:x}", rn(rn_, sf, true)), n)),
+                (true, true, true) => {
+                    return Some((format!("cmp {}, #0x{imm:x}", rn(rn_, sf, true)), n))
+                }
+                (false, true, true) => {
+                    return Some((format!("cmn {}, #0x{imm:x}", rn(rn_, sf, true)), n))
+                }
                 (false, false, _) if imm == 0 && (rd_ == 31 || rn_ == 31) => {
-                    return Some((format!("mov {}, {}", rn(rd_, sf, true), rn(rn_, sf, true)), n))
+                    return Some((
+                        format!("mov {}, {}", rn(rd_, sf, true), rn(rn_, sf, true)),
+                        n,
+                    ))
                 }
                 (false, false, _) => "add",
                 (false, true, _) => "adds",
                 (true, false, _) => "sub",
                 (true, true, _) => "subs",
             };
-            return Some((format!("{m} {}, {}, #0x{imm:x}", rn(rd_, sf, !s), rn(rn_, sf, true)), n));
+            return Some((
+                format!("{m} {}, {}, #0x{imm:x}", rn(rd_, sf, !s), rn(rn_, sf, true)),
+                n,
+            ));
         }
         0x24 => {
             let opc = bits(w, 29, 2);
@@ -341,7 +392,10 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
                     } else {
                         let sh = ds - immr;
                         let v = b.bin(BinOp::And, wd, src, Val::C(ones(imms + 1)));
-                        (b.bin(BinOp::Shl, wd, v, Val::C(sh as u64)), ones(imms + 1) << sh)
+                        (
+                            b.bin(BinOp::Shl, wd, v, Val::C(sh as u64)),
+                            ones(imms + 1) << sh,
+                        )
                     };
                     let keep = b.bin(BinOp::And, wd, dst, Val::C(!fmask));
                     b.bin(BinOp::Or, wd, keep, field)
@@ -387,7 +441,12 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
             let txt = if rn_ == rm_ {
                 format!("ror {}, {}, #{lsb}", rn(rd_, sf, false), rn(rn_, sf, false))
             } else {
-                format!("extr {}, {}, {}, #{lsb}", rn(rd_, sf, false), rn(rn_, sf, false), rn(rm_, sf, false))
+                format!(
+                    "extr {}, {}, {}, #{lsb}",
+                    rn(rd_, sf, false),
+                    rn(rn_, sf, false),
+                    rn(rm_, sf, false)
+                )
             };
             return Some((txt, n));
         }
@@ -399,7 +458,9 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
         let t = pc.wrapping_add(off as u64);
         if sf {
             b.wr(30, false, Val::C(pc + 4));
-            b.push(Op::Call { target: CallTarget::Direct(t) });
+            b.push(Op::Call {
+                target: CallTarget::Direct(t),
+            });
             return Some((format!("bl 0x{t:x}"), n));
         }
         return Some((format!("b 0x{t:x}"), Flow::Jump(t)));
@@ -419,7 +480,11 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
         let t = pc.wrapping_add(sx((bits(w, 5, 19) as u64) << 2, 21) as u64);
         let v = b.rd(rd_, false);
         let c = b.cmp(if nz { CmpOp::Ne } else { CmpOp::Eq }, wd, v, Val::C(0));
-        let txt = format!("{} {}, 0x{t:x}", if nz { "cbnz" } else { "cbz" }, rn(rd_, sf, false));
+        let txt = format!(
+            "{} {}, 0x{t:x}",
+            if nz { "cbnz" } else { "cbz" },
+            rn(rd_, sf, false)
+        );
         return Some((txt, Flow::CondBr(c, t, pc + 4)));
     }
     if bits(w, 25, 6) == 0x1b {
@@ -429,7 +494,11 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
         let v = b.rd(rd_, false);
         let a = b.bin(BinOp::And, W::W64, v, Val::C(1u64 << bit));
         let c = b.cmp(if nz { CmpOp::Ne } else { CmpOp::Eq }, W::W64, a, Val::C(0));
-        let txt = format!("{} {}, #{bit}, 0x{t:x}", if nz { "tbnz" } else { "tbz" }, rn(rd_, bit >= 32, false));
+        let txt = format!(
+            "{} {}, #{bit}, 0x{t:x}",
+            if nz { "tbnz" } else { "tbz" },
+            rn(rd_, bit >= 32, false)
+        );
         return Some((txt, Flow::CondBr(c, t, pc + 4)));
     }
     if w >> 25 == 0x6b {
@@ -444,10 +513,19 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
             1 => {
                 let v = b.rd(rn_, false);
                 b.wr(30, false, Val::C(pc + 4));
-                b.push(Op::Call { target: CallTarget::Indirect(v) });
+                b.push(Op::Call {
+                    target: CallTarget::Indirect(v),
+                });
                 Some((format!("blr x{rn_}"), n))
             }
-            2 => Some((if rn_ == 30 { "ret".into() } else { format!("ret x{rn_}") }, Flow::Return)),
+            2 => Some((
+                if rn_ == 30 {
+                    "ret".into()
+                } else {
+                    format!("ret x{rn_}")
+                },
+                Flow::Return,
+            )),
             _ => None,
         };
     }
@@ -478,7 +556,11 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
         };
         let imm = (sx(bits(w, 15, 7) as u64, 7) * size as i64) as u64;
         let base = b.rd(rn_, true);
-        let addr = if mode == 1 { base } else { b.bin(BinOp::Add, W::W64, base, Val::C(imm)) };
+        let addr = if mode == 1 {
+            base
+        } else {
+            b.bin(BinOp::Add, W::W64, base, Val::C(imm))
+        };
         let addr2 = b.bin(BinOp::Add, W::W64, addr, Val::C(size as u64));
         if l {
             let v1 = b.load(addr, size, signed);
@@ -492,7 +574,11 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
             b.store(addr2, v2, size);
         }
         if mode == 1 || mode == 3 {
-            let nb = if mode == 1 { b.bin(BinOp::Add, W::W64, base, Val::C(imm)) } else { addr };
+            let nb = if mode == 1 {
+                b.bin(BinOp::Add, W::W64, base, Val::C(imm))
+            } else {
+                addr
+            };
             b.wr(rn_, true, nb);
         }
         if mode == 0 && signed {
@@ -570,7 +656,11 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
                 6 => b.ext(off, 32, true),
                 _ => off,
             };
-            let off = if s > 0 { b.bin(BinOp::Shl, W::W64, off, Val::C(s as u64)) } else { off };
+            let off = if s > 0 {
+                b.bin(BinOp::Shl, W::W64, off, Val::C(s as u64))
+            } else {
+                off
+            };
             addr_txt = format!(
                 "[{}, {}, {} #{s}]",
                 rn(rn_, true, true),
@@ -595,12 +685,20 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
                 m = format!("ld{form}r{sfx} {}", rn(rd_, size == 3, false));
             }
             2 if size == 3 => {
-                m = if form == "u" { "prfum".into() } else { "prfm".into() };
+                m = if form == "u" {
+                    "prfum".into()
+                } else {
+                    "prfm".into()
+                };
             }
             2 => {
                 let v = b.load(addr, bytes, true);
                 b.wr(rd_, false, v);
-                m = format!("ld{form}rs{} {}", ["b", "h", "w", ""][size as usize], rn(rd_, true, false));
+                m = format!(
+                    "ld{form}rs{} {}",
+                    ["b", "h", "w", ""][size as usize],
+                    rn(rd_, true, false)
+                );
             }
             _ => {
                 let v = b.load(addr, bytes, true);
@@ -641,8 +739,17 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
                 b.setflags(FlagKind::Logic, wd, a, v, res);
             }
             b.wr(rd_, false, res);
-            let names = [["and", "bic"], ["orr", "orn"], ["eor", "eon"], ["ands", "bics"]];
-            let sh = if amt > 0 { format!(", {} #{amt}", SHIFT[shift as usize]) } else { String::new() };
+            let names = [
+                ["and", "bic"],
+                ["orr", "orn"],
+                ["eor", "eon"],
+                ["ands", "bics"],
+            ];
+            let sh = if amt > 0 {
+                format!(", {} #{amt}", SHIFT[shift as usize])
+            } else {
+                String::new()
+            };
             let txt = if opc == 1 && !inv && rn_ == 31 && amt == 0 {
                 format!("mov {}, {}", rn(rd_, sf, false), rn(rm_, sf, false))
             } else if opc == 1 && inv && rn_ == 31 {
@@ -675,8 +782,17 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
                 if amt > 0 {
                     v = b.bin(shift_op(shift), wd, v, Val::C(amt as u64));
                 }
-                let sh = if amt > 0 { format!(", {} #{amt}", SHIFT[shift as usize]) } else { String::new() };
-                (a, v, false, format!("{}, {}{sh}", rn(rn_, sf, false), rn(rm_, sf, false)))
+                let sh = if amt > 0 {
+                    format!(", {} #{amt}", SHIFT[shift as usize])
+                } else {
+                    String::new()
+                };
+                (
+                    a,
+                    v,
+                    false,
+                    format!("{}, {}{sh}", rn(rn_, sf, false), rn(rm_, sf, false)),
+                )
             } else {
                 let option = bits(w, 13, 3);
                 let imm3 = bits(w, 10, 3);
@@ -707,7 +823,13 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
             };
             let res = b.bin(if op_sub { BinOp::Sub } else { BinOp::Add }, wd, a, v);
             if s {
-                b.setflags(if op_sub { FlagKind::Sub } else { FlagKind::Add }, wd, a, v, res);
+                b.setflags(
+                    if op_sub { FlagKind::Sub } else { FlagKind::Add },
+                    wd,
+                    a,
+                    v,
+                    res,
+                );
             }
             b.wr(rd_, rd_sp, res);
             let txt = if s && rd_ == 31 {
@@ -731,7 +853,10 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
                     let m = b.rd(rm_, false);
                     let p = b.bin(BinOp::Mul, wd, a, m);
                     let acc = b.rd(ra_, false);
-                    (b.bin(if o0 { BinOp::Sub } else { BinOp::Add }, wd, acc, p), if o0 { "msub" } else { "madd" })
+                    (
+                        b.bin(if o0 { BinOp::Sub } else { BinOp::Add }, wd, acc, p),
+                        if o0 { "msub" } else { "madd" },
+                    )
                 }
                 (1, true) | (5, true) => {
                     let signed = op31 == 1;
@@ -747,7 +872,10 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
                         (false, false) => "umaddl",
                         (false, true) => "umsubl",
                     };
-                    (b.bin(if o0 { BinOp::Sub } else { BinOp::Add }, W::W64, acc, p), name)
+                    (
+                        b.bin(if o0 { BinOp::Sub } else { BinOp::Add }, W::W64, acc, p),
+                        name,
+                    )
                 }
                 (2, true) | (6, true) if !o0 && ra_ == 31 => {
                     let a = b.rd(rn_, false);
@@ -764,7 +892,12 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
             let wide = op31 == 1 || op31 == 5;
             let src_sf = sf && !wide;
             let txt = if op31 == 2 || op31 == 6 {
-                format!("{name} {}, {}, {}", rn(rd_, sf, false), rn(rn_, sf, false), rn(rm_, sf, false))
+                format!(
+                    "{name} {}, {}, {}",
+                    rn(rd_, sf, false),
+                    rn(rn_, sf, false),
+                    rn(rm_, sf, false)
+                )
             } else if ra_ == 31 {
                 let alias = match name {
                     "madd" => "mul",
@@ -774,7 +907,12 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
                     "smsubl" => "smnegl",
                     _ => "umnegl",
                 };
-                format!("{alias} {}, {}, {}", rn(rd_, sf, false), rn(rn_, src_sf, false), rn(rm_, src_sf, false))
+                format!(
+                    "{alias} {}, {}, {}",
+                    rn(rd_, sf, false),
+                    rn(rn_, src_sf, false),
+                    rn(rm_, src_sf, false)
+                )
             } else {
                 format!(
                     "{name} {}, {}, {}, {}",
@@ -842,7 +980,9 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
             let txt = match (name, rn_ == rm_, rn_ == 31) {
                 ("csinc", true, true) => format!("cset {}, {inv}", rn(rd_, sf, false)),
                 ("csinv", true, true) => format!("csetm {}, {inv}", rn(rd_, sf, false)),
-                ("csinc", true, false) => format!("cinc {}, {}, {inv}", rn(rd_, sf, false), rn(rn_, sf, false)),
+                ("csinc", true, false) => {
+                    format!("cinc {}, {}, {inv}", rn(rd_, sf, false), rn(rn_, sf, false))
+                }
                 _ => format!(
                     "{name} {}, {}, {}, {}",
                     rn(rd_, sf, false),
@@ -872,9 +1012,19 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
             b.wr(rd_, false, res);
             let name = ["adc", "adcs", "sbc", "sbcs"][(sbc as usize) * 2 + s as usize];
             let txt = if sbc && rn_ == 31 {
-                format!("{} {}, {}", if s { "ngcs" } else { "ngc" }, rn(rd_, sf, false), rn(rm_, sf, false))
+                format!(
+                    "{} {}, {}",
+                    if s { "ngcs" } else { "ngc" },
+                    rn(rd_, sf, false),
+                    rn(rm_, sf, false)
+                )
             } else {
-                format!("{name} {}, {}, {}", rn(rd_, sf, false), rn(rn_, sf, false), rn(rm_, sf, false))
+                format!(
+                    "{name} {}, {}, {}",
+                    rn(rd_, sf, false),
+                    rn(rn_, sf, false),
+                    rn(rm_, sf, false)
+                )
             };
             return Some((txt, n));
         }
@@ -896,7 +1046,10 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
             let a = b.rd(rn_, false);
             let res = b.un(op, wd, a);
             b.wr(rd_, false, res);
-            return Some((format!("{name} {}, {}", rn(rd_, sf, false), rn(rn_, sf, false)), n));
+            return Some((
+                format!("{name} {}, {}", rn(rd_, sf, false), rn(rn_, sf, false)),
+                n,
+            ));
         }
         0xd6 if bits(w, 29, 2) == 0 => {
             let (op, name) = match bits(w, 10, 6) {
@@ -912,7 +1065,15 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
             let m = b.rd(rm_, false);
             let res = b.bin(op, wd, a, m);
             b.wr(rd_, false, res);
-            return Some((format!("{name} {}, {}, {}", rn(rd_, sf, false), rn(rn_, sf, false), rn(rm_, sf, false)), n));
+            return Some((
+                format!(
+                    "{name} {}, {}, {}",
+                    rn(rd_, sf, false),
+                    rn(rn_, sf, false),
+                    rn(rm_, sf, false)
+                ),
+                n,
+            ));
         }
         _ => {}
     }
@@ -965,7 +1126,10 @@ pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
             let word = img.read_u32(Addr(pc)).unwrap_or(0);
             let before = lb.insts.len();
             let (txt, fl) = lift_insn(&mut lb, word, pc);
-            if lb.insts[before..].iter().any(|i| matches!(i.op, Op::Unhandled { .. })) {
+            if lb.insts[before..]
+                .iter()
+                .any(|i| matches!(i.op, Op::Unhandled { .. }))
+            {
                 unhandled += 1;
                 unhandled_words.push((pc, word));
             }
@@ -980,7 +1144,11 @@ pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
         let term = match flow {
             Flow::Next => Term::Jump(target(cb.end.0, &mut synth)),
             Flow::Jump(t) => Term::Jump(target(t, &mut synth)),
-            Flow::CondBr(c, t, fl) => Term::Br { c, t: target(t, &mut synth), f: target(fl, &mut synth) },
+            Flow::CondBr(c, t, fl) => Term::Br {
+                c,
+                t: target(t, &mut synth),
+                f: target(fl, &mut synth),
+            },
             Flow::Return => Term::Return,
             Flow::IndirectJump(v) => match f.jump_tables.iter().find(|j| j.jump.0 == last) {
                 Some(jt) => {
@@ -999,11 +1167,26 @@ pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
         let id = ids[&cb.start.0];
         out.insert(
             id,
-            Block { addr: cb.start.0, synthetic: false, insts: std::mem::take(&mut lb.insts), term, term_addr: last },
+            Block {
+                addr: cb.start.0,
+                synthetic: false,
+                insts: std::mem::take(&mut lb.insts),
+                term,
+                term_addr: last,
+            },
         );
     }
     for (a, id) in synth {
-        out.insert(id, Block { addr: a, synthetic: true, insts: vec![], term: Term::TailCall(a), term_addr: a });
+        out.insert(
+            id,
+            Block {
+                addr: a,
+                synthetic: true,
+                insts: vec![],
+                term: Term::TailCall(a),
+                term_addr: a,
+            },
+        );
     }
     let entry = *ids.get(&f.entry.0).unwrap_or(&0);
     LiftOut {
@@ -1024,7 +1207,12 @@ pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
 /// A small linear-sweep CFG builder for `[entry, end)`, for tests and for programs that list
 /// a function without blocks. Leaders: the entry, in-range branch targets, jump-table targets
 /// and the instruction after every block-ending branch.
-pub fn simple_function(img: &Image, entry: u64, end: u64, jump_tables: Vec<recomp_core::JumpTable>) -> Function {
+pub fn simple_function(
+    img: &Image,
+    entry: u64,
+    end: u64,
+    jump_tables: Vec<recomp_core::JumpTable>,
+) -> Function {
     let mut leaders = BTreeSet::from([entry]);
     let mut pc = entry;
     while pc < end {
@@ -1051,7 +1239,17 @@ pub fn simple_function(img: &Image, entry: u64, end: u64, jump_tables: Vec<recom
     let blocks = l
         .iter()
         .enumerate()
-        .map(|(i, &s)| CBlock { start: Addr(s), end: Addr(*l.get(i + 1).unwrap_or(&end)), edges: vec![] })
+        .map(|(i, &s)| CBlock {
+            start: Addr(s),
+            end: Addr(*l.get(i + 1).unwrap_or(&end)),
+            edges: vec![],
+        })
         .collect();
-    Function { entry: Addr(entry), name: None, blocks, jump_tables, no_return: false }
+    Function {
+        entry: Addr(entry),
+        name: None,
+        blocks,
+        jump_tables,
+        no_return: false,
+    }
 }

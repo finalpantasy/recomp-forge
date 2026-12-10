@@ -186,7 +186,11 @@ fn bin(op: BinOp, w: W, a: &str, b: &str) -> String {
 }
 
 fn cmp(op: CmpOp, w: W, a: &str, b: &str) -> String {
-    let (u, s) = if w == W::W64 { ("uint64_t", "int64_t") } else { ("uint32_t", "int32_t") };
+    let (u, s) = if w == W::W64 {
+        ("uint64_t", "int64_t")
+    } else {
+        ("uint32_t", "int32_t")
+    };
     let (o, signed) = match op {
         CmpOp::Eq => ("==", false),
         CmpOp::Ne => ("!=", false),
@@ -266,9 +270,20 @@ fn call_stmt(target: u64, lifted: &BTreeMap<u64, String>) -> String {
 fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
     let d = |t: &Temp| format!("uint64_t t{t} = ");
     match op {
-        Op::ReadReg { dst, reg: r } if (REG_V0..REG_FPCR).contains(r) => format!("{}rf_vget(r, {});", d(dst), r - REG_V0),
-        Op::WriteReg { reg: r, v } if (REG_V0..REG_FPCR).contains(r) => format!("rf_vset(r, {}, {});", r - REG_V0, val(*v)),
-        Op::Fp { dst, op, ty, a, b, c } => format!(
+        Op::ReadReg { dst, reg: r } if (REG_V0..REG_FPCR).contains(r) => {
+            format!("{}rf_vget(r, {});", d(dst), r - REG_V0)
+        }
+        Op::WriteReg { reg: r, v } if (REG_V0..REG_FPCR).contains(r) => {
+            format!("rf_vset(r, {}, {});", r - REG_V0, val(*v))
+        }
+        Op::Fp {
+            dst,
+            op,
+            ty,
+            a,
+            b,
+            c,
+        } => format!(
             "{}rf_fpop_{}({}, {}, {}, {});",
             d(dst),
             match ty {
@@ -306,7 +321,12 @@ fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
                 format!("{}(uint32_t)({e});", d(dst))
             }
         }
-        Op::Ext { dst, a, bits, signed } => {
+        Op::Ext {
+            dst,
+            a,
+            bits,
+            signed,
+        } => {
             let e = match (*bits, *signed) {
                 (64, _) => val(*a),
                 (b, true) => format!("rf_sext{b}({})", val(*a)),
@@ -315,8 +335,15 @@ fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
             format!("{}{e};", d(dst))
         }
         Op::Cmp { dst, op, w, a, b } => format!("{}{};", d(dst), cmp(*op, *w, &val(*a), &val(*b))),
-        Op::Select { dst, c, a, b } => format!("{}{} ? {} : {};", d(dst), val(*c), val(*a), val(*b)),
-        Op::Load { dst, addr, size, signed } => {
+        Op::Select { dst, c, a, b } => {
+            format!("{}{} ? {} : {};", d(dst), val(*c), val(*a), val(*b))
+        }
+        Op::Load {
+            dst,
+            addr,
+            size,
+            signed,
+        } => {
             let l = format!("rf_ld{}(m, {})", *size * 8, val(*addr));
             if *signed && *size < 8 {
                 format!("{}rf_sext{}({l});", d(dst), *size * 8)
@@ -324,16 +351,37 @@ fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
                 format!("{}{l};", d(dst))
             }
         }
-        Op::Store { addr, v, size } => format!("rf_st{}(m, {}, {});", *size * 8, val(*addr), val(*v)),
+        Op::Store { addr, v, size } => {
+            format!("rf_st{}(m, {}, {});", *size * 8, val(*addr), val(*v))
+        }
         Op::SetFlags { kind, w, a, b, res } => {
-            format!("r->nzcv = {};", nzcv_expr(*kind, *w, &val(*a), &val(*b), &val(*res)))
+            format!(
+                "r->nzcv = {};",
+                nzcv_expr(*kind, *w, &val(*a), &val(*b), &val(*res))
+            )
         }
         Op::ReadFlag { dst, f } => format!("{}{};", d(dst), sel_expr("r->nzcv", *f)),
-        Op::FlagOf { dst, f, kind, w, a, b, res } => {
-            format!("{}{};", d(dst), flag_of(*f, *kind, *w, &val(*a), &val(*b), &val(*res)))
+        Op::FlagOf {
+            dst,
+            f,
+            kind,
+            w,
+            a,
+            b,
+            res,
+        } => {
+            format!(
+                "{}{};",
+                d(dst),
+                flag_of(*f, *kind, *w, &val(*a), &val(*b), &val(*res))
+            )
         }
-        Op::Call { target: CallTarget::Direct(t) } => call_stmt(*t, lifted),
-        Op::Call { target: CallTarget::Indirect(v) } => format!("rf_dispatch(r, m, {});", val(*v)),
+        Op::Call {
+            target: CallTarget::Direct(t),
+        } => call_stmt(*t, lifted),
+        Op::Call {
+            target: CallTarget::Indirect(v),
+        } => format!("rf_dispatch(r, m, {});", val(*v)),
         Op::Unhandled { addr, word } => {
             format!("r->pc = 0x{addr:x}ull; rf_unhandled(r, m, 0x{addr:x}ull, 0x{word:08x}u);")
         }
@@ -343,7 +391,12 @@ fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
 /// The operands the C text of `op` mentions (flag ops skip the ones their kind ignores).
 fn emitted_vals(op: &Op) -> Vec<Val> {
     match *op {
-        Op::SetFlags { kind, a, b, res, .. } | Op::FlagOf { kind, a, b, res, .. } => match kind {
+        Op::SetFlags {
+            kind, a, b, res, ..
+        }
+        | Op::FlagOf {
+            kind, a, b, res, ..
+        } => match kind {
             FlagKind::Add | FlagKind::Sub => vec![a, b],
             FlagKind::Logic => vec![res],
             FlagKind::Raw => vec![a],
@@ -362,7 +415,11 @@ pub fn emit_function(f: &Func, lifted: &BTreeMap<u64, String>, out: &mut String)
     }
     let mut used: BTreeSet<Temp> = BTreeSet::new();
     for b in f.blocks.values() {
-        let vals = b.insts.iter().flat_map(|i| emitted_vals(&i.op)).chain(b.term.vals());
+        let vals = b
+            .insts
+            .iter()
+            .flat_map(|i| emitted_vals(&i.op))
+            .chain(b.term.vals());
         used.extend(vals.filter_map(|v| if let Val::T(t) = v { Some(t) } else { None }));
     }
     let _ = writeln!(out, "/* guest function 0x{:x} */", f.entry_addr);
@@ -434,8 +491,12 @@ pub fn emit_function(f: &Func, lifted: &BTreeMap<u64, String>, out: &mut String)
 
 /// A whole translation unit: prototypes for every function, then the bodies.
 pub fn emit_unit(funcs: &[Func]) -> String {
-    let lifted: BTreeMap<u64, String> = funcs.iter().map(|f| (f.entry_addr, f.name.clone())).collect();
-    let mut out = String::from("/* Generated by recomp-lift. Do not edit. */\n#include \"recomp_rt.h\"\n\n");
+    let lifted: BTreeMap<u64, String> = funcs
+        .iter()
+        .map(|f| (f.entry_addr, f.name.clone()))
+        .collect();
+    let mut out =
+        String::from("/* Generated by recomp-lift. Do not edit. */\n#include \"recomp_rt.h\"\n\n");
     for f in funcs {
         let _ = writeln!(out, "void {}(GuestRegsA64 *r, GuestMem *m);", f.name);
     }

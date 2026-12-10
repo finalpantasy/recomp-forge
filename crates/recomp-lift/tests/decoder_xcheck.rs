@@ -65,7 +65,8 @@ fn decoder_agrees_with_disarm64() {
                 let ok = base == mine
                     || shown == mine
                     || bases(&mine).contains(&base.as_str())
-                    || (mine.starts_with("b.") && (base == "b.c" || base.starts_with("b.") || shown == mine))
+                    || (mine.starts_with("b.")
+                        && (base == "b.c" || base.starts_with("b.") || shown == mine))
                     || (mine == "hint" && op.definition().opcode & 0xffff_f01f == 0xd503_201f);
                 if ok {
                     continue;
@@ -75,11 +76,17 @@ fn decoder_agrees_with_disarm64() {
         };
         mismatches.entry((mine, theirs)).or_insert((0, w)).0 += 1;
     }
-    eprintln!("decoder cross-check: {N} words, {handled} handled by recomp-lift, {} handled forms", per_mnemonic.len());
+    eprintln!(
+        "decoder cross-check: {N} words, {handled} handled by recomp-lift, {} handled forms",
+        per_mnemonic.len()
+    );
     let total: usize = mismatches.values().map(|v| v.0).sum();
     for ((m, t), (n, w)) in mismatches.iter().take(40) {
         eprintln!("  ours {m:<8} disarm64 {t:<24} x{n} (e.g. {w:08x})");
     }
-    assert!(handled > 100_000, "too few handled words ({handled}): the random sample is not exercising the decoder");
+    assert!(
+        handled > 100_000,
+        "too few handled words ({handled}): the random sample is not exercising the decoder"
+    );
     assert_eq!(total, 0, "{total} words disagree with disarm64");
 }

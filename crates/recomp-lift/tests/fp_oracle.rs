@@ -11,13 +11,25 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn clang_dir() -> PathBuf {
-    std::env::var_os("RECOMP_CLANG_DIR").map(PathBuf::from).unwrap_or_else(|| "A:/dev/toolchains/llvm-mingw/bin".into())
+    if let Some(d) = std::env::var_os("RECOMP_CLANG_DIR") {
+        return PathBuf::from(d);
+    }
+    std::env::var_os("PATH")
+        .and_then(|p| {
+            std::env::split_paths(&p)
+                .find(|d| d.join("clang.exe").exists() || d.join("clang").exists())
+        })
+        .unwrap_or_default()
 }
 
 fn oracle_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.parent()?;
-    let p = dir.join(if cfg!(windows) { "recomp-oracle.exe" } else { "recomp-oracle" });
+    let p = dir.join(if cfg!(windows) {
+        "recomp-oracle.exe"
+    } else {
+        "recomp-oracle"
+    });
     p.exists().then_some(p)
 }
 
@@ -41,7 +53,12 @@ fn cases() -> Vec<(&'static str, String, usize, usize)> {
     let d3 = D.repeat(3);
     vec![
         ("dot4", buf(16, "f32") + &buf(16, "f32"), 0, 1),
-        ("matvec4", buf(16, "") + &buf(64, "f32") + &buf(16, "f32"), 0, 0),
+        (
+            "matvec4",
+            buf(16, "") + &buf(64, "f32") + &buf(16, "f32"),
+            0,
+            0,
+        ),
         ("lerpf", f3.clone(), 0, 1),
         ("lerpd", d3.clone(), 0, 1),
         ("clamp_sel", f3.clone(), 0, 1),
@@ -65,11 +82,26 @@ fn cases() -> Vec<(&'static str, String, usize, usize)> {
         ("fsqrt_div", F.repeat(2), 0, 1),
         ("fms", d3.clone(), 0, 1),
         ("fnm", f3.clone(), 0, 1),
-        ("vec_ops", buf(16, "") + &buf(16, "f32") + &buf(16, "f32"), 0, 0),
+        (
+            "vec_ops",
+            buf(16, "") + &buf(16, "f32") + &buf(16, "f32"),
+            0,
+            0,
+        ),
         ("vec_shuffle", buf(16, "") + &buf(32, "f32"), 0, 0),
         ("hsum", buf(16, "f32"), 0, 1),
-        ("vec_d", buf(16, "") + &buf(16, "f64") + &buf(16, "f64"), 0, 0),
-        ("vec_cvt", buf(16, "") + &buf(16, "") + &buf(16, "f32") + &buf(16, ""), 0, 0),
+        (
+            "vec_d",
+            buf(16, "") + &buf(16, "f64") + &buf(16, "f64"),
+            0,
+            0,
+        ),
+        (
+            "vec_cvt",
+            buf(16, "") + &buf(16, "") + &buf(16, "f32") + &buf(16, ""),
+            0,
+            0,
+        ),
     ]
 }
 
@@ -77,27 +109,52 @@ fn cases() -> Vec<(&'static str, String, usize, usize)> {
 fn fp_simd_lifted_c_matches_unicorn() {
     let dir_c = clang_dir();
     let clang = dir_c.join(if cfg!(windows) { "clang.exe" } else { "clang" });
-    let host_cc = dir_c.join(if cfg!(windows) { "x86_64-w64-mingw32-clang.exe" } else { "x86_64-w64-mingw32-clang" });
+    let host_cc = dir_c.join(if cfg!(windows) {
+        "x86_64-w64-mingw32-clang.exe"
+    } else {
+        "x86_64-w64-mingw32-clang"
+    });
     if !clang.exists() || !host_cc.exists() {
-        eprintln!("NOTE: no clang in {} (set RECOMP_CLANG_DIR); skipping the FP oracle test", dir_c.display());
+        eprintln!(
+            "NOTE: no clang in {} (set RECOMP_CLANG_DIR); skipping the FP oracle test",
+            dir_c.display()
+        );
         return;
     }
     let Some(oracle) = oracle_exe() else {
         eprintln!("NOTE: recomp-oracle binary not built next to this test; run `cargo test -p recomp-lift -p recomp-oracle`");
         return;
     };
-    let dir = std::env::current_exe().unwrap().parent().unwrap().join("fp_oracle");
+    let dir = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("fp_oracle");
     std::fs::create_dir_all(&dir).unwrap();
     let src = dir.join("fp.c");
     std::fs::write(&src, FP_C).unwrap();
     let elf = dir.join("fp.elf");
     let out = Command::new(&clang)
-        .args(["--target=aarch64-linux-gnu", "-O2", "-fno-math-errno", "-ffreestanding", "-nostdlib", "-fuse-ld=lld", "-static", "-Wl,-e,0", "-o"])
+        .args([
+            "--target=aarch64-linux-gnu",
+            "-O2",
+            "-fno-math-errno",
+            "-ffreestanding",
+            "-nostdlib",
+            "-fuse-ld=lld",
+            "-static",
+            "-Wl,-e,0",
+            "-o",
+        ])
         .arg(&elf)
         .arg(&src)
         .output()
         .unwrap();
-    assert!(out.status.success(), "aarch64 build failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "aarch64 build failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let img = Image::load(&elf).expect("ELF parses");
     let abi = AbiConfig::default();
     let mut funcs = vec![];
@@ -135,7 +192,11 @@ fn fp_simd_lifted_c_matches_unicorn() {
         funcs.push(opt);
         meta.push(name);
     }
-    assert!(unhandled.is_empty(), "unhandled instructions:\n{}", unhandled.join("\n"));
+    assert!(
+        unhandled.is_empty(),
+        "unhandled instructions:\n{}",
+        unhandled.join("\n")
+    );
     std::fs::write(dir.join("recomp_rt.h"), c_backend::RUNTIME_HEADER).unwrap();
     std::fs::write(dir.join("lifted.c"), c_backend::emit_unit(&funcs)).unwrap();
     std::fs::write(dir.join("wrap.c"), wrappers).unwrap();
@@ -147,7 +208,11 @@ fn fp_simd_lifted_c_matches_unicorn() {
         .current_dir(&dir)
         .output()
         .unwrap();
-    assert!(out.status.success(), "host build failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "host build failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let mut failed = vec![];
     for name in meta {
         let out = Command::new(&oracle)
@@ -155,17 +220,34 @@ fn fp_simd_lifted_c_matches_unicorn() {
             .arg(dir.join(format!("{name}.toml")))
             .arg("--candidate")
             .arg(&dll)
-            .args(["--symbol", &format!("w_{name}"), "--iters", "2000", "--seed", "7"])
+            .args([
+                "--symbol",
+                &format!("w_{name}"),
+                "--iters",
+                "2000",
+                "--seed",
+                "7",
+            ])
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr).to_string();
-        let ok = out.status.success() && err.contains("all inputs matched") && err.contains("2000 inputs run, 0 skipped");
-        eprintln!("{name:<14} {}", if ok { "2000/2000 match" } else { "MISMATCH" });
+        let ok = out.status.success()
+            && err.contains("all inputs matched")
+            && err.contains("2000 inputs run, 0 skipped");
+        eprintln!(
+            "{name:<14} {}",
+            if ok { "2000/2000 match" } else { "MISMATCH" }
+        );
         if !ok {
             failed.push(format!("--- {name}\n{err}"));
         }
     }
-    assert!(failed.is_empty(), "{} functions differ from Unicorn:\n{}", failed.len(), failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "{} functions differ from Unicorn:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
 }
 
 const FP_C: &str = r#"/* FP/SIMD oracle corpus: compiled for aarch64 by tests/fp_oracle.rs, lifted, rebuilt for the
