@@ -2,7 +2,7 @@
 use anyhow::{bail, Context, Result};
 use object::pe::{ImageNtHeaders32, ImageNtHeaders64};
 use object::read::pe::{ImageNtHeaders, ImageThunkData, PeFile};
-use object::{Endianness, FileKind, Object, ObjectSymbol, RelocationTarget};
+use object::{LittleEndian, FileKind, Object, ObjectSymbol, RelocationTarget};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -68,10 +68,10 @@ fn pe_imports<P: ImageNtHeaders>(data: &[u8], abi: Abi, ptr: u64) -> Result<Impo
     if let Some(table) = file.import_table()? {
         let mut descs = table.descriptors()?;
         while let Some(d) = descs.next()? {
-            let dll = String::from_utf8_lossy(table.name(d.name.get(Endianness::Little))?).into_owned();
+            let dll = String::from_utf8_lossy(table.name(d.name.get(LittleEndian))?).into_owned();
             let module = dll_module(&dll);
-            let first = u64::from(d.first_thunk.get(Endianness::Little));
-            let orig = d.original_first_thunk.get(Endianness::Little);
+            let first = u64::from(d.first_thunk.get(LittleEndian));
+            let orig = d.original_first_thunk.get(LittleEndian);
             let lookup = if orig != 0 { orig } else { first as u32 };
             let mut thunks = table.thunks(lookup)?;
             let mut i = 0u64;
@@ -169,13 +169,13 @@ pub fn parse_nx(data: &[u8]) -> Result<ImportSet> {
         if let Ok(n) = s.name() {
             if !n.is_empty() {
                 names.insert(n.to_string(), ());
-                idx_name.insert(s.index(), n.to_string());
+                idx_name.insert(s.index().0, n.to_string());
             }
         }
     }
     for (off, r) in file.dynamic_relocations().into_iter().flatten() {
         if let RelocationTarget::Symbol(i) = r.target() {
-            if let Some(n) = idx_name.get(&i) {
+            if let Some(n) = idx_name.get(&i.0) {
                 got.entry(n.clone()).or_insert(off);
             }
         }

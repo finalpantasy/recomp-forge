@@ -1,0 +1,12 @@
+# Made-up example catalog (not a real service). Copy and edit; see ipc.rs for the fields.
+[service."demo:srv"]
+[[service."demo:srv".command]]
+id = 0
+name = "GetThing"
+out_raw = 4
+buffers = ["out:data"]
+out_handles = 1
+[[service."demo:srv".command]]
+id = 1
+name = "SetThing"
+in_raw = 8

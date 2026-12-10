@@ -63,6 +63,114 @@ pub mod a64 {
     pub const SP: usize = 31;
 }
 
+/// Layout-compatible mirrors of recomp-oracle's C-ABI structs (`GuestRegsA64`, `GuestRegsX64`,
+/// `GuestMem`), so a runtime can cast the oracle pointers and hand them to the stubs.
+/// Vector registers are not part of that ABI: `fpr` reads 0 and writes are dropped.
+pub mod oracle_abi {
+    use super::{GuestCpu, GuestMem};
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct RegsA64 {
+        pub x: [u64; 31],
+        pub sp: u64,
+        pub pc: u64,
+        pub nzcv: u64,
+    }
+
+    /// Field order is the x86 encoding order (rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8..r15).
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct RegsX64 {
+        pub gpr: [u64; 16],
+        pub rip: u64,
+        pub rflags: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug)]
+    pub struct RawMem {
+        pub base: *mut u8,
+        pub guest_base: u64,
+        pub size: u64,
+    }
+
+    impl GuestCpu for RegsA64 {
+        fn gpr(&self, n: usize) -> u64 {
+            if n == 31 { self.sp } else { self.x[n] }
+        }
+        fn set_gpr(&mut self, n: usize, v: u64) {
+            if n == 31 { self.sp = v } else { self.x[n] = v }
+        }
+        fn fpr(&self, _n: usize) -> u64 {
+            0
+        }
+        fn set_fpr(&mut self, _n: usize, _bits: u64) {}
+        fn set_pc(&mut self, pc: u64) {
+            self.pc = pc;
+        }
+    }
+
+    impl GuestCpu for RegsX64 {
+        fn gpr(&self, n: usize) -> u64 {
+            self.gpr[n]
+        }
+        fn set_gpr(&mut self, n: usize, v: u64) {
+            self.gpr[n] = v;
+        }
+        fn fpr(&self, _n: usize) -> u64 {
+            0
+        }
+        fn set_fpr(&mut self, _n: usize, _bits: u64) {}
+        fn set_pc(&mut self, pc: u64) {
+            self.rip = pc;
+        }
+    }
+
+    impl RawMem {
+        fn get(&self, addr: u64, out: &mut [u8]) {
+            assert!(addr >= self.guest_base && addr - self.guest_base + out.len() as u64 <= self.size, "guest read {addr:#x} out of range");
+            unsafe { std::ptr::copy_nonoverlapping(self.base.add((addr - self.guest_base) as usize), out.as_mut_ptr(), out.len()) }
+        }
+        fn put(&mut self, addr: u64, data: &[u8]) {
+            assert!(addr >= self.guest_base && addr - self.guest_base + data.len() as u64 <= self.size, "guest write {addr:#x} out of range");
+            unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.base.add((addr - self.guest_base) as usize), data.len()) }
+        }
+    }
+
+    impl GuestMem for RawMem {
+        fn read_u8(&self, a: u64) -> u8 {
+            let mut b = [0; 1];
+            self.get(a, &mut b);
+            b[0]
+        }
+        fn read_u16(&self, a: u64) -> u16 {
+            let mut b = [0; 2];
+            self.get(a, &mut b);
+            u16::from_le_bytes(b)
+        }
+        fn read_u32(&self, a: u64) -> u32 {
+            let mut b = [0; 4];
+            self.get(a, &mut b);
+            u32::from_le_bytes(b)
+        }
+        fn read_u64(&self, a: u64) -> u64 {
+            let mut b = [0; 8];
+            self.get(a, &mut b);
+            u64::from_le_bytes(b)
+        }
+        fn write_u8(&mut self, a: u64, v: u8) {
+            self.put(a, &[v]);
+        }
+        fn write_u32(&mut self, a: u64, v: u32) {
+            self.put(a, &v.to_le_bytes());
+        }
+        fn write_u64(&mut self, a: u64, v: u64) {
+            self.put(a, &v.to_le_bytes());
+        }
+    }
+}
+
 static UNIMPLEMENTED: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new());
 static TRACE: Mutex<Option<fn(&str, &str)>> = Mutex::new(None);
 

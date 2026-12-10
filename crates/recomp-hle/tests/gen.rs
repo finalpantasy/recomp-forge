@@ -1,5 +1,5 @@
-use object::write::{Object, Symbol};
-use object::{Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope, SymbolSection};
+use object::write::{Object, Symbol, SymbolSection};
+use object::{Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope};
 use recomp_hle::codegen::{gen_ipc, gen_stubs, Output};
 use recomp_hle::imports::{parse_nx, parse_pe, Abi};
 use recomp_hle::ipc::Catalog;
