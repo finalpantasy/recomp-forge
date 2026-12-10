@@ -315,5 +315,6 @@ fn shipped_supported_list_parses() {
     for m in ["add", "ldp", "b.ne", "adrp", "ret"] {
         assert!(s.covers(m, "x:0"), "{m} missing");
     }
-    assert!(!s.covers("fadd", "fadd:1e602800"));
+    assert!(s.covers("fadd", "fadd:1e602800"));
+    assert!(!s.covers("aese", "aese:4e284820"));
 }

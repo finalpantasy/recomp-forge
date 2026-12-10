@@ -45,6 +45,7 @@ fn buf(size: u64) -> ArgSpecRaw {
         region: None,
         addr: None,
         data: None,
+        floats: None,
     }
 }
 
@@ -274,6 +275,7 @@ void rf_unhandled(GuestRegsA64 *r, GuestMem *m, uint64_t addr, uint32_t word) {
             callee_saved: true,
             flags: false,
             pc: false,
+            vret: 0,
             regions: if *mem { vec!["data".into()] } else { vec![] },
         };
         let (case, at_entry) = cases(&flat, e, name, args, compare);
