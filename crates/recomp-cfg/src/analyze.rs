@@ -127,6 +127,7 @@ pub struct Stats {
     pub tail_calls: usize,
     pub no_return: usize,
     pub bad_targets: usize,
+    pub fde_seeds: usize,
     pub rounds: usize,
     pub analyses: usize,
     pub elapsed: Duration,
@@ -141,6 +142,7 @@ impl fmt::Display for Stats {
         writeln!(f, "tail calls           {}", self.tail_calls)?;
         writeln!(f, "no-return functions  {}", self.no_return)?;
         writeln!(f, "dropped bad targets  {}", self.bad_targets)?;
+        writeln!(f, "FDE seeds            {}", self.fde_seeds)?;
         writeln!(f, "rounds / analyses    {} / {}", self.rounds, self.analyses)?;
         write!(f, "time                 {:.3} s", self.elapsed.as_secs_f64())
     }
@@ -590,6 +592,7 @@ pub fn analyze(img: &Image, man: &Manifest, opts: &Options) -> (Program, Stats) 
     let mut dirty: Vec<u64> = entries.iter().copied().collect();
     let mut gaps_done = !opts.scan_gaps;
     let mut st = Stats::default();
+    st.fde_seeds = seeds.fde_seeds;
 
     loop {
         st.rounds += 1;

@@ -80,7 +80,11 @@ pub fn build_mem(seed: u64, mod_off: usize) -> Vec<u8> {
 /// NSO file. `compress` is a 3-bit mask of segments to LZ4-compress; `hash_check` sets the
 /// three check-hash flags; `extra_flags` ORs additional (possibly unknown) flag bits.
 pub fn build_nso(seed: u64, compress: u32, hash_check: bool, extra_flags: u32) -> Vec<u8> {
-    let mem = build_mem(seed, 0x100);
+    build_nso_from_mem(&build_mem(seed, 0x100), compress, hash_check, extra_flags)
+}
+
+/// Like [`build_nso`] for a caller-made 0x3000-byte memory image (see [`build_mem`]).
+pub fn build_nso_from_mem(mem: &[u8], compress: u32, hash_check: bool, extra_flags: u32) -> Vec<u8> {
     let segs = [(TEXT, 0x1000usize), (RO, 0x1000), (DATA, 0x1000)];
     let mut h = vec![0u8; 0x100];
     h[0..4].copy_from_slice(b"NSO0");
