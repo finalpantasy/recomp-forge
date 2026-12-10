@@ -1,0 +1,21 @@
+[package]
+name = "recomp-cfg"
+description = "Function discovery and per-function control-flow graphs (x86, x86-64, AArch64) written as recomp-forge Program JSON"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+recomp-core.workspace = true
+iced-x86.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rayon = "1"
+object.workspace = true
+gimli = { version = "0.33", default-features = false, features = ["read", "std"] }
+
+[dev-dependencies]
+disarm64 = "0.2"
+rand.workspace = true
