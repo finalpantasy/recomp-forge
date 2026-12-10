@@ -1,0 +1,39 @@
+[package]
+name = "recomp-trace"
+description = "Execution traces for recompiled games: recorder, text importers, and a first-divergence differ"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+regex = "1"
+recomp-core.workspace = true
+recomp-db = { path = "../recomp-db" }
+zstd = { version = "0.13", optional = true }
+
+[features]
+default = []
+# zstd compression of trace chunks (pulls in a C library)
+zstd = ["dep:zstd"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Kernel",
+  "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+recomp-cfg = { path = "../recomp-cfg" }
