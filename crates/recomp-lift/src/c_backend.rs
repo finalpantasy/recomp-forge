@@ -88,6 +88,34 @@ static inline uint64_t rf_nzcv_sub(uint64_t a, uint64_t b, int bits) {
     return rf_nz(r, bits) | (c << 29) | (v << 28);
 }
 static inline uint64_t rf_nzcv_logic(uint64_t r, int bits) { return rf_nz(r & rf_wmask(bits), bits); }
+static inline uint64_t rf_nzcv_adc(uint64_t a, uint64_t b, uint64_t cin, int bits) {
+    uint64_t m = rf_wmask(bits), s = 1ull << (bits - 1);
+    a &= m; b &= m; cin &= 1;
+    unsigned __int128 sum = (unsigned __int128)a + b + cin;
+    uint64_t r = (uint64_t)sum & m;
+    uint64_t c = bits == 64 ? (uint64_t)(sum >> 64) : (uint64_t)(sum >> 32) & 1;
+    uint64_t v = ((a ^ r) & (b ^ r) & s) != 0;
+    return rf_nz(r, bits) | (c << 29) | (v << 28);
+}
+
+/* Bit and byte operations. */
+static inline uint64_t rf_clz64(uint64_t a) { return a ? (uint64_t)__builtin_clzll(a) : 64; }
+static inline uint64_t rf_clz32(uint64_t a) { return (uint32_t)a ? (uint64_t)__builtin_clz((uint32_t)a) : 32; }
+static inline uint64_t rf_cls64(uint64_t a) { return rf_clz64((a ^ (a << 1)) | 1); }
+static inline uint64_t rf_cls32(uint64_t a) { return rf_clz32((uint32_t)(a ^ (a << 1)) | 1); }
+static inline uint64_t rf_rbit64(uint64_t a) {
+    a = ((a >> 1) & 0x5555555555555555ull) | ((a & 0x5555555555555555ull) << 1);
+    a = ((a >> 2) & 0x3333333333333333ull) | ((a & 0x3333333333333333ull) << 2);
+    a = ((a >> 4) & 0x0f0f0f0f0f0f0f0full) | ((a & 0x0f0f0f0f0f0f0f0full) << 4);
+    return __builtin_bswap64(a);
+}
+static inline uint64_t rf_rbit32(uint64_t a) { return rf_rbit64(a) >> 32; }
+static inline uint64_t rf_rev64(uint64_t a) { return __builtin_bswap64(a); }
+static inline uint64_t rf_rev32(uint64_t a) { return __builtin_bswap32((uint32_t)a); }
+static inline uint64_t rf_rev16_64(uint64_t a) { return ((a >> 8) & 0x00ff00ff00ff00ffull) | ((a & 0x00ff00ff00ff00ffull) << 8); }
+static inline uint64_t rf_rev16_32(uint64_t a) { return (uint32_t)rf_rev16_64(a); }
+static inline uint64_t rf_rev32_64(uint64_t a) { uint64_t b = __builtin_bswap64(a); return (b >> 32) | (b << 32); }
+static inline uint64_t rf_rev32_32(uint64_t a) { return __builtin_bswap32((uint32_t)a); }
 static inline uint64_t rf_cond(uint64_t nzcv, int cond) {
     int n = (nzcv >> 31) & 1, z = (nzcv >> 30) & 1, c = (nzcv >> 29) & 1, v = (nzcv >> 28) & 1, r;
     switch (cond >> 1) {
@@ -180,6 +208,7 @@ fn nzcv_expr(kind: FlagKind, w: W, a: &str, b: &str, res: &str) -> String {
         FlagKind::Sub => format!("rf_nzcv_sub({a}, {b}, {bits})"),
         FlagKind::Logic => format!("rf_nzcv_logic({res}, {bits})"),
         FlagKind::Raw => format!("({a} & 0xf0000000ull)"),
+        FlagKind::Adc => format!("rf_nzcv_adc({a}, {b}, {res}, {bits})"),
     }
 }
 
@@ -237,6 +266,17 @@ fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
             let e = match op {
                 UnOp::Not => format!("~{}", val(*a)),
                 UnOp::Neg => format!("0 - {}", val(*a)),
+                _ => {
+                    let n = match op {
+                        UnOp::Clz => "clz",
+                        UnOp::Cls => "cls",
+                        UnOp::Rbit => "rbit",
+                        UnOp::Rev => "rev",
+                        UnOp::Rev16 => "rev16_",
+                        _ => "rev32_",
+                    };
+                    return format!("{}rf_{n}{}({});", d(dst), w.bits(), val(*a));
+                }
             };
             if *w == W::W64 {
                 format!("{}{e};", d(dst))
@@ -278,12 +318,30 @@ fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
     }
 }
 
+/// The operands the C text of `op` mentions (flag ops skip the ones their kind ignores).
+fn emitted_vals(op: &Op) -> Vec<Val> {
+    match *op {
+        Op::SetFlags { kind, a, b, res, .. } | Op::FlagOf { kind, a, b, res, .. } => match kind {
+            FlagKind::Add | FlagKind::Sub => vec![a, b],
+            FlagKind::Logic => vec![res],
+            FlagKind::Raw => vec![a],
+            FlagKind::Adc => vec![a, b, res],
+        },
+        _ => op.vals(),
+    }
+}
+
 /// Emit one function. `lifted` lists the guest entries that have a C function in the output;
 /// calls to anything else go through `rf_dispatch`.
 pub fn emit_function(f: &Func, lifted: &BTreeMap<u64, String>, out: &mut String) {
     let mut targets: BTreeSet<BlockId> = BTreeSet::new();
     for b in f.blocks.values() {
         targets.extend(b.term.succs());
+    }
+    let mut used: BTreeSet<Temp> = BTreeSet::new();
+    for b in f.blocks.values() {
+        let vals = b.insts.iter().flat_map(|i| emitted_vals(&i.op)).chain(b.term.vals());
+        used.extend(vals.filter_map(|v| if let Val::T(t) = v { Some(t) } else { None }));
     }
     let _ = writeln!(out, "/* guest function 0x{:x} */", f.entry_addr);
     let _ = writeln!(out, "void {}(GuestRegsA64 *r, GuestMem *m) {{", f.name);
@@ -308,7 +366,14 @@ pub fn emit_function(f: &Func, lifted: &BTreeMap<u64, String>, out: &mut String)
         };
         for i in &b.insts {
             comment(&mut *out, i.addr);
-            let _ = writeln!(out, "    {}", op_line(&i.op, lifted));
+            match i.op.dst() {
+                Some(t) if !used.contains(&t) => {
+                    let _ = writeln!(out, "    {} (void)t{t};", op_line(&i.op, lifted));
+                }
+                _ => {
+                    let _ = writeln!(out, "    {}", op_line(&i.op, lifted));
+                }
+            }
         }
         if !b.synthetic {
             comment(&mut *out, b.term_addr);

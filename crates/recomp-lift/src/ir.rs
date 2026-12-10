@@ -80,6 +80,18 @@ pub enum BinOp {
 pub enum UnOp {
     Not,
     Neg,
+    /// Count leading zeros within the width (width when zero).
+    Clz,
+    /// Count leading sign bits (bits after the top bit equal to it).
+    Cls,
+    /// Reverse the bit order within the width.
+    Rbit,
+    /// Reverse the byte order within the width.
+    Rev,
+    /// Reverse the bytes within each 16-bit halfword.
+    Rev16,
+    /// Reverse the bytes within each 32-bit word.
+    Rev32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,6 +118,9 @@ pub enum FlagKind {
     Logic,
     /// `a` already holds packed NZCV in bits 31..28.
     Raw,
+    /// Flags of `a + b + carry` where the carry-in (0 or 1) is the `res` operand (ADCS; SBCS
+    /// passes `!b`).
+    Adc,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -358,6 +373,27 @@ pub fn eval_un(op: UnOp, w: W, a: u64) -> u64 {
     match op {
         UnOp::Not => !a & w.mask(),
         UnOp::Neg => a.wrapping_neg() & w.mask(),
+        UnOp::Clz => ((a & w.mask()).leading_zeros() - (64 - w.bits())) as u64,
+        UnOp::Cls => {
+            let y = ((a ^ (a << 1)) & w.mask()) | 1;
+            (y.leading_zeros() - (64 - w.bits())) as u64
+        }
+        UnOp::Rbit => match w {
+            W::W64 => a.reverse_bits(),
+            W::W32 => (a as u32).reverse_bits() as u64,
+        },
+        UnOp::Rev => match w {
+            W::W64 => a.swap_bytes(),
+            W::W32 => (a as u32).swap_bytes() as u64,
+        },
+        UnOp::Rev16 => (((a >> 8) & 0x00ff_00ff_00ff_00ff) | ((a & 0x00ff_00ff_00ff_00ff) << 8)) & w.mask(),
+        UnOp::Rev32 => {
+            let lo = (a as u32).swap_bytes() as u64;
+            match w {
+                W::W64 => lo | ((((a >> 32) as u32).swap_bytes() as u64) << 32),
+                W::W32 => lo,
+            }
+        }
     }
 }
 
@@ -402,6 +438,11 @@ pub fn nzcv_of(kind: FlagKind, w: W, a: u64, b: u64, res: u64) -> u64 {
             (r, a >= b, (a ^ b) & (a ^ r) & sign != 0)
         }
         FlagKind::Logic => (res & m, false, false),
+        FlagKind::Adc => {
+            let cin = res & 1;
+            let r = a.wrapping_add(b).wrapping_add(cin) & m;
+            (r, (a as u128 + b as u128 + cin as u128) > m as u128, (a ^ r) & (b ^ r) & sign != 0)
+        }
     };
     ((r & sign != 0) as u64) << 31 | ((r == 0) as u64) << 30 | (c as u64) << 29 | (v as u64) << 28
 }

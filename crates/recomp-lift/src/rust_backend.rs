@@ -65,6 +65,23 @@ fn nzcv_sub(a: u64, b: u64, bits: u32) -> u64 {
     nz(r, bits) | ((a >= b) as u64) << 29 | (v as u64) << 28
 }
 fn nzcv_logic(r: u64, bits: u32) -> u64 { nz(r & wm(bits), bits) }
+fn nzcv_adc(a: u64, b: u64, cin: u64, bits: u32) -> u64 {
+    let (m, s) = (wm(bits), 1u64 << (bits - 1));
+    let (a, b, cin) = (a & m, b & m, cin & 1);
+    let r = a.wrapping_add(b).wrapping_add(cin) & m;
+    let c = (a as u128 + b as u128 + cin as u128) > m as u128;
+    let v = (a ^ r) & (b ^ r) & s != 0;
+    nz(r, bits) | (c as u64) << 29 | (v as u64) << 28
+}
+fn clz(a: u64, bits: u32) -> u64 { ((a & wm(bits)).leading_zeros() - (64 - bits)) as u64 }
+fn cls(a: u64, bits: u32) -> u64 { clz(((a ^ (a << 1)) & wm(bits)) | 1, bits) }
+fn rbit(a: u64, bits: u32) -> u64 { if bits == 64 { a.reverse_bits() } else { (a as u32).reverse_bits() as u64 } }
+fn rev(a: u64, bits: u32) -> u64 { if bits == 64 { a.swap_bytes() } else { (a as u32).swap_bytes() as u64 } }
+fn rev16(a: u64, bits: u32) -> u64 { (((a >> 8) & 0x00ff_00ff_00ff_00ff) | ((a & 0x00ff_00ff_00ff_00ff) << 8)) & wm(bits) }
+fn rev32(a: u64, bits: u32) -> u64 {
+    let lo = (a as u32).swap_bytes() as u64;
+    if bits == 64 { lo | ((((a >> 32) as u32).swap_bytes() as u64) << 32) } else { lo }
+}
 fn cond(nzcv: u64, c: u32) -> u64 {
     let (n, z, cf, v) = (nzcv >> 31 & 1 == 1, nzcv >> 30 & 1 == 1, nzcv >> 29 & 1 == 1, nzcv >> 28 & 1 == 1);
     let r = match c >> 1 { 0 => z, 1 => cf, 2 => n, 3 => v, 4 => cf && !z, 5 => n == v, 6 => !z && n == v, _ => true };
@@ -140,6 +157,7 @@ fn nzcv_expr(kind: FlagKind, w: W, a: &str, b: &str, res: &str) -> String {
         FlagKind::Sub => format!("nzcv_sub({a}, {b}, {bits})"),
         FlagKind::Logic => format!("nzcv_logic({res}, {bits})"),
         FlagKind::Raw => format!("({a} & 0xf000_0000)"),
+        FlagKind::Adc => format!("nzcv_adc({a}, {b}, {res}, {bits})"),
     }
 }
 
@@ -171,6 +189,12 @@ fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
             let e = match op {
                 UnOp::Not => format!("!{}", val(*a)),
                 UnOp::Neg => format!("{}.wrapping_neg()", val(*a)),
+                UnOp::Clz => format!("clz({}, {})", val(*a), w.bits()),
+                UnOp::Cls => format!("cls({}, {})", val(*a), w.bits()),
+                UnOp::Rbit => format!("rbit({}, {})", val(*a), w.bits()),
+                UnOp::Rev => format!("rev({}, {})", val(*a), w.bits()),
+                UnOp::Rev16 => format!("rev16({}, {})", val(*a), w.bits()),
+                UnOp::Rev32 => format!("rev32({}, {})", val(*a), w.bits()),
             };
             format!("{}({e}) & 0x{:x};", d(dst), w.mask())
         }

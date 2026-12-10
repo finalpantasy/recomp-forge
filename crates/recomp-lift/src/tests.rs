@@ -340,15 +340,15 @@ fn branches() {
 
 #[test]
 fn unhandled_is_trapped_and_counted() {
-    let w = [0xdac0_1020u32, RET]; // clz x0, x1: outside the subset
+    let w = [0x1e62_2820u32, RET]; // fadd d0, d1, d2: outside the integer subset
     let img = image(&w, &[]);
     let f = simple_function(&img, BASE, BASE + 8, vec![]);
     let l = lift_function(&img, &f);
     assert_eq!(l.unhandled, 1);
     let o = run(&l.func, State { r: [0; NUM_REGS] }, Mem::new(0), 100).unwrap();
-    assert!(matches!(o.trace[0], Event::Unhandled { addr, word: 0xdac0_1020, .. } if addr == BASE));
+    assert!(matches!(o.trace[0], Event::Unhandled { addr, word: 0x1e62_2820, .. } if addr == BASE));
     let c = c_backend::emit_unit(&[l.func]);
-    assert!(c.contains("rf_unhandled(r, m, 0x7100000000ull, 0xdac01020u)"), "{c}");
+    assert!(c.contains("rf_unhandled(r, m, 0x7100000000ull, 0x1e622820u)"), "{c}");
 }
 
 // ------------------------------------------------------------------ fixtures
@@ -755,4 +755,41 @@ fn output_is_deterministic() {
     let a = c_backend::emit_unit(&all_funcs(true));
     let b = c_backend::emit_unit(&all_funcs(true));
     assert_eq!(a, b);
+}
+
+// Values worked from the Arm ARM pseudocode for CLZ, CLS, RBIT, REV*, ADC/SBC.
+#[test]
+fn one_source_bit_ops() {
+    assert_eq!(x(&[0xdac0_1020], &[(1, 1)], 0), 63); // clz x0, x1
+    assert_eq!(x(&[0xdac0_1020], &[(1, 0)], 0), 64);
+    assert_eq!(x(&[0x5ac0_1020], &[(1, 1 << 40)], 0), 32); // clz w0, w1 ignores the top half
+    assert_eq!(x(&[0xdac0_1420], &[(1, u64::MAX)], 0), 63); // cls x0, x1
+    assert_eq!(x(&[0xdac0_1420], &[(1, 0)], 0), 63);
+    assert_eq!(x(&[0xdac0_1420], &[(1, 1)], 0), 62);
+    assert_eq!(x(&[0x5ac0_1420], &[(1, 0xffff_ffff_c000_0000)], 0), 1); // cls w0, w1
+    assert_eq!(x(&[0xdac0_0020], &[(1, 1)], 0), 1 << 63); // rbit x0, x1
+    assert_eq!(x(&[0x5ac0_0020], &[(1, 1)], 0), 1 << 31); // rbit w0, w1
+    let v = 0x0102_0304_0506_0708u64;
+    assert_eq!(x(&[0xdac0_0c20], &[(1, v)], 0), 0x0807_0605_0403_0201); // rev x0, x1
+    assert_eq!(x(&[0x5ac0_0820], &[(1, v)], 0), 0x0807_0605); // rev w0, w1
+    assert_eq!(x(&[0xdac0_0420], &[(1, v)], 0), 0x0201_0403_0605_0807); // rev16 x0, x1
+    assert_eq!(x(&[0x5ac0_0420], &[(1, v)], 0), 0x0605_0807); // rev16 w0, w1
+    assert_eq!(x(&[0xdac0_0820], &[(1, v)], 0), 0x0403_0201_0807_0605); // rev32 x0, x1
+}
+
+#[test]
+fn add_sub_with_carry() {
+    // adds x0, x1, x2 (carry out) ; adc x3, x4, x5
+    let w = [addsub_sh(1, 0, 1, 0, 2, 0, 1, 0), 0x9a05_0083];
+    let o = run1(&w, &[(1, u64::MAX), (2, 1), (4, 5), (5, 6)]);
+    assert_eq!((o.state.r[0], o.state.r[3]), (0, 12));
+    // 128-bit compare: cmp x0, x2 ; sbcs xzr, x1, x3 -> (1:0) < (1:1): N set, C clear
+    let w = [addsub_sh(1, 1, 1, 0, 2, 0, 0, 31), 0xfa03_003f];
+    assert_eq!(x(&w, &[(0, 0), (1, 1), (2, 1), (3, 1)], NZ), 0x8000_0000);
+    // adcs w0, w1, w2 with C=1: 0xffffffff + 0 + 1 = 0, Z and C set
+    let o = run1(&[0x3a02_0020], &[(1, 0xffff_ffff), (2, 0), (NZ, 0x2000_0000)]);
+    assert_eq!((o.state.r[0], o.state.r[NZ as usize]), (0, 0x6000_0000));
+    // sbc x0, x1, x2 with C=0: 10 - 3 - 1 = 6; ngc x0, x2 with C=1: -3
+    assert_eq!(x(&[0xda02_0020], &[(1, 10), (2, 3)], 0), 6);
+    assert_eq!(x(&[0xda02_03e0], &[(2, 3), (NZ, 0x2000_0000)], 0), (-3i64) as u64);
 }

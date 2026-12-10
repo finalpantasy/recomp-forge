@@ -22,3 +22,4 @@ clap.workspace = true
 [dev-dependencies]
 rand.workspace = true
 syn = { version = "2", default-features = false, features = ["full", "parsing"] }
+disarm64 = "0.2"
