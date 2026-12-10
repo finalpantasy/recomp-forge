@@ -1,0 +1,773 @@
+{
+  "procedures": [
+    {
+      "address": "EXTERNAL:0x1",
+      "value": "API-MS-WIN-CRT-RUNTIME-L1-1-0.DLL::_execute_onexit_table",
+      "procedure": {
+        "external": true
+      }
+    },
+    {
+      "address": "EXTERNAL:0x2",
+      "value": "API-MS-WIN-CRT-RUNTIME-L1-1-0.DLL::_initialize_onexit_table",
+      "procedure": {
+        "external": true
+      }
+    },
+    {
+      "address": "EXTERNAL:0x3",
+      "value": "API-MS-WIN-CRT-RUNTIME-L1-1-0.DLL::_register_onexit_function",
+      "procedure": {
+        "external": true
+      }
+    },
+    {
+      "address": "0x140001000",
+      "value": "FUN_140001000",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x140001010",
+      "value": "f1",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x140001020",
+      "value": "sw",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x1400010c0",
+      "value": "loop",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x140001100",
+      "value": "main",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x140001140",
+      "value": "__do_global_dtors",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x140001180",
+      "value": "__do_global_ctors",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x1400011f0",
+      "value": "__main",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x140001280",
+      "value": "__guard_check_icall_dummy",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x140001290",
+      "value": "atexit",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x1400012a0",
+      "value": "__mingw_dll_atexit_table_func",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x1400012c0",
+      "value": "_guard_dispatch_icall",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x1400012d0",
+      "value": "_register_onexit_function",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x1400012e0",
+      "value": "_execute_onexit_table",
+      "procedure": {
+        "external": false
+      }
+    },
+    {
+      "address": "0x1400012f0",
+      "value": "_initialize_onexit_table",
+      "procedure": {
+        "external": false
+      }
+    }
+  ],
+  "functions": [
+    {
+      "procedure": {
+        "address": "0x140001000",
+        "name": "FUN_140001000"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x140001007",
+          "start": "0x140001000",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x140001000: INC dword ptr [0x140004008]",
+        "0x140001006: RET"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x140001010",
+        "name": "f1"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x140001020",
+          "start": "0x140001010",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x140001010: MOV EAX, dword ptr [0x140004008]",
+        "0x140001016: LEA EAX, [RAX + RAX*0x2]",
+        "0x140001019: MOV dword ptr [0x140004008], EAX",
+        "0x14000101f: RET"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x140001020",
+        "name": "sw"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x140001029",
+          "start": "0x140001020",
+          "successors": [
+            "0x140001029",
+            "0x140001078"
+          ]
+        },
+        {
+          "end": "0x140001039",
+          "start": "0x140001029",
+          "successors": [
+            "0x140001039"
+          ]
+        },
+        {
+          "end": "0x14000103b",
+          "start": "0x140001039",
+          "successors": [
+            "0x14000103b",
+            "0x14000104a",
+            "0x14000105b",
+            "0x140001064",
+            "0x140001082",
+            "0x140001091",
+            "0x1400010a5"
+          ]
+        },
+        {
+          "end": "0x14000104a",
+          "start": "0x14000103b",
+          "successors": []
+        },
+        {
+          "end": "0x14000105b",
+          "start": "0x14000104a",
+          "successors": []
+        },
+        {
+          "end": "0x140001064",
+          "start": "0x14000105b",
+          "successors": [
+            "0x1400010aa"
+          ]
+        },
+        {
+          "end": "0x140001078",
+          "start": "0x140001064",
+          "successors": []
+        },
+        {
+          "end": "0x140001082",
+          "start": "0x140001078",
+          "successors": []
+        },
+        {
+          "end": "0x140001091",
+          "start": "0x140001082",
+          "successors": []
+        },
+        {
+          "end": "0x1400010a5",
+          "start": "0x140001091",
+          "successors": []
+        },
+        {
+          "end": "0x1400010aa",
+          "start": "0x1400010a5",
+          "successors": [
+            "0x1400010aa"
+          ]
+        },
+        {
+          "end": "0x1400010b5",
+          "start": "0x1400010aa",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x140001020: SUB RSP, 0x28",
+        "0x140001024: CMP ECX, 0x6",
+        "0x140001027: JA 0x140001078",
+        "0x140001029: MOV EAX, ECX",
+        "0x14000102b: LEA RCX, [0x140002000]",
+        "0x140001032: MOVSXD RAX, dword ptr [RCX + RAX*0x4]",
+        "0x140001036: ADD RAX, RCX",
+        "0x140001039: JMP RAX",
+        "0x14000103b: CALL 0x140001000",
+        "0x140001040: MOV EAX, 0xb",
+        "0x140001045: ADD RSP, 0x28",
+        "0x140001049: RET",
+        "0x14000104a: ADD dword ptr [0x140004008], -0x9",
+        "0x140001051: MOV EAX, 0x3b",
+        "0x140001056: ADD RSP, 0x28",
+        "0x14000105a: RET",
+        "0x14000105b: XOR dword ptr [0x140004008], 0x5",
+        "0x140001062: JMP 0x1400010aa",
+        "0x140001064: CALL 0x140001000",
+        "0x140001069: CALL 0x140001010",
+        "0x14000106e: MOV EAX, 0x2f",
+        "0x140001073: ADD RSP, 0x28",
+        "0x140001077: RET",
+        "0x140001078: MOV EAX, 0xffffffff",
+        "0x14000107d: ADD RSP, 0x28",
+        "0x140001081: RET",
+        "0x140001082: CALL 0x140001010",
+        "0x140001087: MOV EAX, 0x17",
+        "0x14000108c: ADD RSP, 0x28",
+        "0x140001090: RET",
+        "0x140001091: SHL dword ptr [0x140004008], 0x2",
+        "0x140001098: MOV EAX, dword ptr [0x140004008]",
+        "0x14000109e: INC EAX",
+        "0x1400010a0: ADD RSP, 0x28",
+        "0x1400010a4: RET",
+        "0x1400010a5: CALL 0x140001010",
+        "0x1400010aa: MOV EAX, dword ptr [0x140004008]",
+        "0x1400010b0: ADD RSP, 0x28",
+        "0x1400010b4: RET"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x1400010c0",
+        "name": "loop"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x1400010cb",
+          "start": "0x1400010c0",
+          "successors": [
+            "0x1400010cb",
+            "0x1400010f3"
+          ]
+        },
+        {
+          "end": "0x1400010e0",
+          "start": "0x1400010cb",
+          "successors": [
+            "0x1400010e0"
+          ]
+        },
+        {
+          "end": "0x1400010f1",
+          "start": "0x1400010e0",
+          "successors": [
+            "0x1400010e0",
+            "0x1400010f1"
+          ]
+        },
+        {
+          "end": "0x1400010f3",
+          "start": "0x1400010f1",
+          "successors": [
+            "0x1400010f5"
+          ]
+        },
+        {
+          "end": "0x1400010f5",
+          "start": "0x1400010f3",
+          "successors": [
+            "0x1400010f5"
+          ]
+        },
+        {
+          "end": "0x1400010ff",
+          "start": "0x1400010f5",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x1400010c0: PUSH RSI",
+        "0x1400010c1: PUSH RDI",
+        "0x1400010c2: PUSH RBX",
+        "0x1400010c3: SUB RSP, 0x20",
+        "0x1400010c7: TEST ECX, ECX",
+        "0x1400010c9: JLE 0x1400010f3",
+        "0x1400010cb: MOV ESI, ECX",
+        "0x1400010cd: XOR EBX, EBX",
+        "0x1400010cf: XOR EDI, EDI",
+        "0x1400010d1: NOP dword ptr CS:[RAX + RAX*0x1]",
+        "0x1400010e0: MOV ECX, EBX",
+        "0x1400010e2: CALL 0x140001020",
+        "0x1400010e7: XOR EAX, EBX",
+        "0x1400010e9: ADD EDI, EAX",
+        "0x1400010eb: INC EBX",
+        "0x1400010ed: CMP ESI, EBX",
+        "0x1400010ef: JNZ 0x1400010e0",
+        "0x1400010f1: JMP 0x1400010f5",
+        "0x1400010f3: XOR EDI, EDI",
+        "0x1400010f5: MOV EAX, EDI",
+        "0x1400010f7: ADD RSP, 0x20",
+        "0x1400010fb: POP RBX",
+        "0x1400010fc: POP RDI",
+        "0x1400010fd: POP RSI",
+        "0x1400010fe: RET"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x140001100",
+        "name": "main"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x140001132",
+          "start": "0x140001100",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x140001100: PUSH RBP",
+        "0x140001101: PUSH RSI",
+        "0x140001102: SUB RSP, 0x28",
+        "0x140001106: LEA RBP, [RSP + 0x20]",
+        "0x14000110b: MOV ESI, ECX",
+        "0x14000110d: ADD ESI, 0x3",
+        "0x140001110: CALL 0x1400011f0",
+        "0x140001115: MOV ECX, ESI",
+        "0x140001117: CALL 0x1400010c0",
+        "0x14000111c: MOV dword ptr [0x140004008], EAX",
+        "0x140001122: MOV EAX, dword ptr [0x140004008]",
+        "0x140001128: AND EAX, 0x1",
+        "0x14000112b: ADD RSP, 0x28",
+        "0x14000112f: POP RSI",
+        "0x140001130: POP RBP",
+        "0x140001131: RET"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x140001140",
+        "name": "__do_global_dtors"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x140001150",
+          "start": "0x140001140",
+          "successors": [
+            "0x140001150"
+          ]
+        },
+        {
+          "end": "0x14000115f",
+          "start": "0x140001150",
+          "successors": [
+            "0x14000115f",
+            "0x140001172"
+          ]
+        },
+        {
+          "end": "0x140001172",
+          "start": "0x14000115f",
+          "successors": [
+            "0x140001150"
+          ]
+        },
+        {
+          "end": "0x140001177",
+          "start": "0x140001172",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x140001140: SUB RSP, 0x28",
+        "0x140001144: NOP word ptr CS:[RAX + RAX*0x1]",
+        "0x140001150: MOV RCX, qword ptr [0x140004000]",
+        "0x140001157: MOV RAX, qword ptr [RCX]",
+        "0x14000115a: TEST RAX, RAX",
+        "0x14000115d: JZ 0x140001172",
+        "0x14000115f: ADD RCX, 0x8",
+        "0x140001163: MOV qword ptr [0x140004000], RCX",
+        "0x14000116a: CALL qword ptr [0x140002170]",
+        "0x140001170: JMP 0x140001150",
+        "0x140001172: ADD RSP, 0x28",
+        "0x140001176: RET"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x140001180",
+        "name": "__do_global_ctors"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x140001196",
+          "start": "0x140001180",
+          "successors": [
+            "0x140001196",
+            "0x1400011ac"
+          ]
+        },
+        {
+          "end": "0x1400011a0",
+          "start": "0x140001196",
+          "successors": [
+            "0x1400011a0"
+          ]
+        },
+        {
+          "end": "0x1400011ac",
+          "start": "0x1400011a0",
+          "successors": [
+            "0x1400011a0",
+            "0x1400011ac"
+          ]
+        },
+        {
+          "end": "0x1400011b1",
+          "start": "0x1400011ac",
+          "successors": [
+            "0x1400011b1",
+            "0x1400011cf"
+          ]
+        },
+        {
+          "end": "0x1400011c0",
+          "start": "0x1400011b1",
+          "successors": [
+            "0x1400011c0"
+          ]
+        },
+        {
+          "end": "0x1400011cf",
+          "start": "0x1400011c0",
+          "successors": [
+            "0x1400011c0",
+            "0x1400011cf"
+          ]
+        },
+        {
+          "end": "0x1400011e1",
+          "start": "0x1400011cf",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x140001180: PUSH RSI",
+        "0x140001181: PUSH RDI",
+        "0x140001182: SUB RSP, 0x28",
+        "0x140001186: MOV RSI, qword ptr [0x140002020]",
+        "0x14000118d: MOV RDI, qword ptr [RSI]",
+        "0x140001190: CMP RDI, -0x1",
+        "0x140001194: JNZ 0x1400011ac",
+        "0x140001196: MOV RDI, -0x1",
+        "0x14000119d: NOP dword ptr [RAX]",
+        "0x1400011a0: CMP qword ptr [RSI + RDI*0x8 + 0x10], 0x0",
+        "0x1400011a6: LEA RDI, [RDI + 0x1]",
+        "0x1400011aa: JNZ 0x1400011a0",
+        "0x1400011ac: TEST RDI, RDI",
+        "0x1400011af: JZ 0x1400011cf",
+        "0x1400011b1: NOP dword ptr CS:[RAX + RAX*0x1]",
+        "0x1400011c0: MOV RAX, qword ptr [RSI + RDI*0x8]",
+        "0x1400011c4: CALL qword ptr [0x140002170]",
+        "0x1400011ca: DEC RDI",
+        "0x1400011cd: JNZ 0x1400011c0",
+        "0x1400011cf: LEA RCX, [0x140001140]",
+        "0x1400011d6: ADD RSP, 0x28",
+        "0x1400011da: POP RDI",
+        "0x1400011db: POP RSI",
+        "0x1400011dc: JMP 0x140001290"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x1400011f0",
+        "name": "__main"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x1400011ff",
+          "start": "0x1400011f0",
+          "successors": [
+            "0x1400011ff",
+            "0x140001206"
+          ]
+        },
+        {
+          "end": "0x140001206",
+          "start": "0x1400011ff",
+          "successors": []
+        },
+        {
+          "end": "0x14000121d",
+          "start": "0x140001206",
+          "successors": [
+            "0x14000121d",
+            "0x14000123c"
+          ]
+        },
+        {
+          "end": "0x140001230",
+          "start": "0x14000121d",
+          "successors": [
+            "0x140001230"
+          ]
+        },
+        {
+          "end": "0x14000123c",
+          "start": "0x140001230",
+          "successors": [
+            "0x140001230",
+            "0x14000123c"
+          ]
+        },
+        {
+          "end": "0x140001241",
+          "start": "0x14000123c",
+          "successors": [
+            "0x140001241",
+            "0x14000125f"
+          ]
+        },
+        {
+          "end": "0x140001250",
+          "start": "0x140001241",
+          "successors": [
+            "0x140001250"
+          ]
+        },
+        {
+          "end": "0x14000125f",
+          "start": "0x140001250",
+          "successors": [
+            "0x140001250",
+            "0x14000125f"
+          ]
+        },
+        {
+          "end": "0x140001271",
+          "start": "0x14000125f",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x1400011f0: PUSH RSI",
+        "0x1400011f1: PUSH RDI",
+        "0x1400011f2: SUB RSP, 0x28",
+        "0x1400011f6: CMP byte ptr [0x14000400c], 0x0",
+        "0x1400011fd: JZ 0x140001206",
+        "0x1400011ff: ADD RSP, 0x28",
+        "0x140001203: POP RDI",
+        "0x140001204: POP RSI",
+        "0x140001205: RET",
+        "0x140001206: MOV byte ptr [0x14000400c], 0x1",
+        "0x14000120d: MOV RSI, qword ptr [0x140002020]",
+        "0x140001214: MOV RDI, qword ptr [RSI]",
+        "0x140001217: CMP RDI, -0x1",
+        "0x14000121b: JNZ 0x14000123c",
+        "0x14000121d: MOV RDI, -0x1",
+        "0x140001224: NOP word ptr CS:[RAX + RAX*0x1]",
+        "0x140001230: CMP qword ptr [RSI + RDI*0x8 + 0x10], 0x0",
+        "0x140001236: LEA RDI, [RDI + 0x1]",
+        "0x14000123a: JNZ 0x140001230",
+        "0x14000123c: TEST RDI, RDI",
+        "0x14000123f: JZ 0x14000125f",
+        "0x140001241: NOP dword ptr CS:[RAX + RAX*0x1]",
+        "0x140001250: MOV RAX, qword ptr [RSI + RDI*0x8]",
+        "0x140001254: CALL qword ptr [0x140002170]",
+        "0x14000125a: DEC RDI",
+        "0x14000125d: JNZ 0x140001250",
+        "0x14000125f: LEA RCX, [0x140001140]",
+        "0x140001266: ADD RSP, 0x28",
+        "0x14000126a: POP RDI",
+        "0x14000126b: POP RSI",
+        "0x14000126c: JMP 0x140001290"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x140001280",
+        "name": "__guard_check_icall_dummy"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x140001281",
+          "start": "0x140001280",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x140001280: RET"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x140001290",
+        "name": "atexit"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x14000129f",
+          "start": "0x140001290",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x140001290: MOV RDX, RCX",
+        "0x140001293: LEA RCX, [0x140004010]",
+        "0x14000129a: JMP 0x1400012d0"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x1400012a0",
+        "name": "__mingw_dll_atexit_table_func"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x1400012a4",
+          "start": "0x1400012a0",
+          "successors": [
+            "0x1400012a4",
+            "0x1400012b0"
+          ]
+        },
+        {
+          "end": "0x1400012b0",
+          "start": "0x1400012a4",
+          "successors": []
+        },
+        {
+          "end": "0x1400012bc",
+          "start": "0x1400012b0",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x1400012a0: TEST ECX, ECX",
+        "0x1400012a2: JZ 0x1400012b0",
+        "0x1400012a4: LEA RCX, [0x140004010]",
+        "0x1400012ab: JMP 0x1400012e0",
+        "0x1400012b0: LEA RCX, [0x140004010]",
+        "0x1400012b7: JMP 0x1400012f0"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x1400012c0",
+        "name": "_guard_dispatch_icall"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x1400012c2",
+          "start": "0x1400012c0",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x1400012c0: JMP RAX"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x1400012d0",
+        "name": "_register_onexit_function"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x1400012d6",
+          "start": "0x1400012d0",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x1400012d0: JMP qword ptr [0x1400021f0]"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x1400012e0",
+        "name": "_execute_onexit_table"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x1400012e6",
+          "start": "0x1400012e0",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x1400012e0: JMP qword ptr [0x1400021e0]"
+      ]
+    },
+    {
+      "procedure": {
+        "address": "0x1400012f0",
+        "name": "_initialize_onexit_table"
+      },
+      "basic_blocks": [
+        {
+          "end": "0x1400012f6",
+          "start": "0x1400012f0",
+          "successors": []
+        }
+      ],
+      "assembly": [
+        "0x1400012f0: JMP qword ptr [0x1400021e8]"
+      ]
+    }
+  ]
+}
