@@ -13,3 +13,9 @@ iced-x86.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 rayon = "1"
+object.workspace = true
+gimli = { version = "0.33", default-features = false, features = ["read", "std"] }
+
+[dev-dependencies]
+disarm64 = "0.2"
+rand.workspace = true

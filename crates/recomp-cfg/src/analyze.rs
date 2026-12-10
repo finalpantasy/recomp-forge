@@ -46,10 +46,13 @@ pub(crate) struct Node {
 pub(crate) struct Hist<'a> {
     pub nodes: &'a BTreeMap<u64, Node>,
     pub prev: &'a HashMap<u64, u64>,
+    /// First jump or taken-branch predecessor, used when a block has no fall-through one.
+    pub jprev: &'a HashMap<u64, u64>,
 }
 
 impl<'a> Hist<'a> {
-    /// Instructions before `from` on the fall-through path, nearest first. Stops at calls.
+    /// Instructions before `from`, nearest first: the fall-through predecessor, else the first
+    /// jump that reached the block. Stops at calls.
     pub fn back(self, from: u64) -> impl Iterator<Item = (u64, &'a Node)> + 'a {
         let (mut cur, mut left) = (from, 32u32);
         std::iter::from_fn(move || {
@@ -57,7 +60,7 @@ impl<'a> Hist<'a> {
                 return None;
             }
             left -= 1;
-            let p = *self.prev.get(&cur)?;
+            let p = *self.prev.get(&cur).or_else(|| self.jprev.get(&cur))?;
             let n = self.nodes.get(&p)?;
             if matches!(n.flow, Flow::Call(_) | Flow::IndCall(_)) {
                 return None;
@@ -98,6 +101,11 @@ pub(crate) fn table_targets(img: &Image, b: &Bound, entry: impl Fn(u64) -> Optio
 pub struct Options {
     /// Seed extra functions from prologues found in code no function covers.
     pub scan_gaps: bool,
+    /// Ignore the binary's symbol table (score discovery against it instead).
+    pub ignore_symbols: bool,
+    /// Do not seed functions from code pointers (lea/adr references, relocated or aligned
+    /// data words) that land in code no function covers.
+    pub no_pointer_seeds: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -132,6 +140,8 @@ struct Ctx<'a> {
     img: &'a Image,
     man: &'a Manifest,
     entries: &'a HashSet<u64>,
+    /// The same entries, sorted.
+    sorted: &'a [u64],
     noreturn: &'a HashSet<u64>,
     ranges: &'a HashMap<u64, Vec<(u64, u64)>>,
 }
@@ -149,7 +159,16 @@ impl Ctx<'_> {
         t != entry
             && (self.entries.contains(&t)
                 || !self.can_decode(t)
-                || self.ranges.get(&entry).is_some_and(|r| !in_ranges(r, t)))
+                || match self.ranges.get(&entry) {
+                    Some(r) => !in_ranges(r, t),
+                    // No unwind range: a jump below the entry, or at or past the next known
+                    // entry, leaves the function.
+                    None => t < entry || self.next_entry(entry).is_some_and(|n| t >= n),
+                })
+    }
+    fn next_entry(&self, entry: u64) -> Option<u64> {
+        let i = self.sorted.partition_point(|&e| e <= entry);
+        self.sorted.get(i).copied()
     }
 }
 
@@ -158,6 +177,8 @@ struct FnOut {
     /// Direct call and jump targets (re-analyze when one becomes an entry or no-return).
     refs: Vec<u64>,
     new_entries: Vec<u64>,
+    /// Code addresses formed by lea/adr/adrp that land outside this function (pointer seeds).
+    code_refs: Vec<u64>,
     tail_targets: Vec<u64>,
     has_exit: bool,
     bad_targets: usize,
@@ -192,6 +213,8 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
     let img = ctx.img;
     let mut nodes: BTreeMap<u64, Node> = BTreeMap::new();
     let mut prev: HashMap<u64, u64> = HashMap::new();
+    let mut jprev: HashMap<u64, u64> = HashMap::new();
+    let mut code_refs: Vec<u64> = Vec::new();
     let mut term_edges: HashMap<u64, Vec<Edge>> = HashMap::new();
     let mut leaders: HashSet<u64> = HashSet::from([entry]);
     let mut tables = Vec::new();
@@ -221,6 +244,13 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
             let next_is_entry = next != entry && ctx.entries.contains(&next);
             let mut ev: Vec<Edge> = Vec::new();
             let (mut term, mut ft) = (true, false);
+            let cref = match node.raw {
+                Raw::X86(i) => x86::code_ref(&i, img.arch.bitness()),
+                Raw::A64(w) => a64::code_ref(Hist { nodes: &nodes, prev: &prev, jprev: &jprev }, pc, w),
+            };
+            if let Some(t) = cref.filter(|&t| ctx.can_decode(t)) {
+                code_refs.push(t);
+            }
             match node.flow {
                 Flow::Next => {
                     if next_is_entry {
@@ -239,6 +269,7 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
                         }
                     } else {
                         ev.push(ed(Jump, Some(t)));
+                        jprev.entry(t).or_insert(pc);
                         leaders.insert(t);
                         stack.push(t);
                     }
@@ -252,6 +283,7 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
                         }
                     } else {
                         ev.push(ed(CondTaken, Some(t)));
+                        jprev.entry(t).or_insert(pc);
                         leaders.insert(t);
                         stack.push(t);
                     }
@@ -270,6 +302,11 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
                     }
                     if ctx.noreturn.contains(&t) {
                         ev.push(ed(NoReturnCall, Some(t)));
+                        // A trap right after a no-return call (int3, ud2, brk) still belongs to the function.
+                        if !ctx.entries.contains(&next) && ctx.can_decode(next) && decode(img, next).is_some_and(|n| n.flow == Flow::Stop) {
+                            leaders.insert(next);
+                            stack.push(next);
+                        }
                     } else if next_is_entry {
                         ev.push(ed(Call, Some(t)));
                         ev.push(ed(TailCall, Some(next)));
@@ -300,7 +337,7 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
                     } else if ctx.man.tailcalls.contains(&pc) {
                         Ind::Tail
                     } else {
-                        let r = resolve(img, Hist { nodes: &nodes, prev: &prev }, pc, &node);
+                        let r = resolve(img, Hist { nodes: &nodes, prev: &prev, jprev: &jprev }, pc, &node);
                         validate(ctx, entry, ranges, r)
                     };
                     match ind {
@@ -308,6 +345,9 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
                             let mut seen = HashSet::new();
                             for &t in &targets {
                                 if seen.insert(t) {
+                                    // Re-check the table when a target later turns out to be an entry.
+                                    refs.push(t);
+                                    jprev.entry(t).or_insert(pc);
                                     ev.push(ed(JumpTable, Some(t)));
                                     leaders.insert(t);
                                     stack.push(t);
@@ -388,9 +428,13 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
     refs.dedup();
     new_entries.sort_unstable();
     new_entries.dedup();
+    code_refs.retain(|&t| !nodes.range(..=t).next_back().is_some_and(|(&a, n)| t < a + n.len as u64));
+    code_refs.sort_unstable();
+    code_refs.dedup();
     FnOut {
         func: Function { entry: Addr(entry), name: None, blocks, jump_tables: tables, no_return: false },
         refs,
+        code_refs,
         new_entries,
         tail_targets,
         has_exit,
@@ -481,7 +525,8 @@ fn gap_scan(img: &Image, man: &Manifest, results: &HashMap<u64, FnOut>) -> BTree
 /// Discover functions and build their CFGs.
 pub fn analyze(img: &Image, man: &Manifest, opts: &Options) -> (Program, Stats) {
     let t0 = Instant::now();
-    let seeds = seeds::collect(img, man);
+    let seeds = seeds::collect_with(img, man, !opts.ignore_symbols);
+    let data_ptrs: Vec<u64> = if opts.no_pointer_seeds { Vec::new() } else { seeds::data_pointers(img) };
     let can = |a: u64| img.is_exec(Addr(a)) && !man.is_data(a);
     let mut entries: HashSet<u64> = seeds.entries.iter().copied().filter(|&a| can(a)).collect();
     let mut noreturn: HashSet<u64> = man.noreturn.clone();
@@ -492,7 +537,9 @@ pub fn analyze(img: &Image, man: &Manifest, opts: &Options) -> (Program, Stats) 
 
     loop {
         st.rounds += 1;
-        let ctx = Ctx { img, man, entries: &entries, noreturn: &noreturn, ranges: &seeds.ranges };
+        let mut sorted: Vec<u64> = entries.iter().copied().collect();
+        sorted.sort_unstable();
+        let ctx = Ctx { img, man, entries: &entries, sorted: &sorted, noreturn: &noreturn, ranges: &seeds.ranges };
         let outs: Vec<(u64, FnOut)> = dirty.par_iter().map(|&e| (e, analyze_fn(&ctx, e))).collect();
         st.analyses += outs.len();
         let mut new_e: BTreeSet<u64> = outs
@@ -512,6 +559,16 @@ pub fn analyze(img: &Image, man: &Manifest, opts: &Options) -> (Program, Stats) 
                 break;
             }
             noreturn.extend(grow);
+        }
+        if new_e.is_empty() && !opts.no_pointer_seeds {
+            // Pointer seeds go last: only addresses no function covers once the rest converged.
+            let cov = covered(&results);
+            new_e = results
+                .values()
+                .flat_map(|o| o.code_refs.iter().copied())
+                .chain(data_ptrs.iter().copied())
+                .filter(|&a| can(a) && !entries.contains(&a) && !is_covered(&cov, a))
+                .collect();
         }
         if new_e.is_empty() && !gaps_done {
             gaps_done = true;
@@ -574,4 +631,24 @@ pub fn analyze(img: &Image, man: &Manifest, opts: &Options) -> (Program, Stats) 
     }
     st.elapsed = t0.elapsed();
     (p, st)
+}
+
+/// Merged `[start, end)` intervals of every block of every function.
+fn covered(results: &HashMap<u64, FnOut>) -> Vec<(u64, u64)> {
+    let mut iv: Vec<(u64, u64)> =
+        results.values().flat_map(|o| o.func.blocks.iter().map(|b| (b.start.0, b.end.0))).collect();
+    iv.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (s, e) in iv {
+        match merged.last_mut() {
+            Some(l) if s <= l.1 => l.1 = l.1.max(e),
+            _ => merged.push((s, e)),
+        }
+    }
+    merged
+}
+
+fn is_covered(cov: &[(u64, u64)], a: u64) -> bool {
+    let i = cov.partition_point(|m| m.1 <= a);
+    i < cov.len() && cov[i].0 <= a
 }

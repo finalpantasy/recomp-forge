@@ -20,6 +20,7 @@
 mod a64;
 mod analyze;
 pub mod manifest;
+pub mod score;
 pub mod seeds;
 mod x86;
 

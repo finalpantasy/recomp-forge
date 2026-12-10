@@ -12,10 +12,15 @@ pub struct Seeds {
 }
 
 pub fn collect(img: &Image, man: &Manifest) -> Seeds {
+    collect_with(img, man, true)
+}
+
+/// Like [`collect`]; `symbols = false` ignores the symbol table (for scoring discovery).
+pub fn collect_with(img: &Image, man: &Manifest, symbols: bool) -> Seeds {
     let mut entries = vec![img.entry.0];
     let mut ranges: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
     let mut names = HashMap::new();
-    for s in &img.symbols {
+    for s in img.symbols.iter().filter(|_| symbols) {
         if s.kind == SymbolKind::Function && s.addr.0 != 0 {
             entries.push(s.addr.0);
             names.entry(s.addr.0).or_insert_with(|| s.name.clone());
@@ -248,4 +253,49 @@ fn walk_eh(d: &[u8], va: u64, ps: usize, out: &mut Vec<(u64, u64)>) -> Option<()
         pos = end;
     }
     Some(())
+}
+
+/// Code addresses stored in data: the targets of PE base relocations when `.reloc` exists,
+/// else every pointer-aligned word of a non-executable section whose value lies in code
+/// (4-byte aligned on AArch64).
+pub fn data_pointers(img: &Image) -> Vec<u64> {
+    let ps = img.arch.pointer_size();
+    let mut out = Vec::new();
+    let keep = |v: u64| img.is_exec(Addr(v)) && (img.arch != Arch::Aarch64 || v & 3 == 0);
+    if let Some(r) = img.sections.iter().find(|s| s.name == ".reloc") {
+        let d = &r.data;
+        let mut p = 0usize;
+        while p + 8 <= d.len() {
+            let (page, size) = (u32le(&d[p..]) as u64, u32le(&d[p + 4..]) as usize);
+            if size < 8 || p + size > d.len() {
+                break;
+            }
+            for e in d[p + 8..p + size].chunks_exact(2) {
+                let e = u16::from_le_bytes([e[0], e[1]]);
+                let at = Addr(img.base.0 + page + (e & 0xfff) as u64);
+                let v = match e >> 12 {
+                    10 => img.read_u64(at),
+                    3 => img.read_u32(at).map(|v| v as u64),
+                    _ => None,
+                };
+                if let Some(v) = v.filter(|&v| keep(v)) {
+                    out.push(v);
+                }
+            }
+            p += size;
+        }
+    } else {
+        for s in img.sections.iter().filter(|s| !s.perms.x) {
+            let skip = (ps - (s.vaddr.0 as usize % ps)) % ps;
+            for c in s.data.get(skip..).unwrap_or(&[]).chunks_exact(ps) {
+                let v = if ps == 8 { u64::from_le_bytes(c.try_into().unwrap()) } else { u32le(c) as u64 };
+                if keep(v) {
+                    out.push(v);
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }

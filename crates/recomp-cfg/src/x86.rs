@@ -127,11 +127,16 @@ fn is_imm(k: OpKind) -> bool {
 
 /// Case count of the index register `idx` used at `from`, from `cmp idx,N` + `ja`/`jae`.
 fn bound(f: &mut InstructionInfoFactory, h: Hist, from: u64, idx: Register, bits: u32) -> Option<Bound> {
-    let (mut cur, mut jcc, mut byte_tab) = (idx, None, None);
+    // `jcc`: the first conditional branch above the use, and whether this path is its taken side.
+    let (mut cur, mut jcc, mut byte_tab, mut came) = (idx, None, None, from);
     for (pos, n) in h.back(from) {
+        let c = std::mem::replace(&mut came, pos);
         let Raw::X86(i) = n.raw else { return None };
         if i.flow_control() == FlowControl::ConditionalBranch {
-            jcc.get_or_insert(i.mnemonic());
+            if jcc.is_none() {
+                let taken = i.near_branch_target() == c && pos + i.len() as u64 != c;
+                jcc = Some((i.mnemonic(), taken));
+            }
             continue;
         }
         if i.mnemonic() == Mnemonic::Cmp
@@ -141,8 +146,8 @@ fn bound(f: &mut InstructionInfoFactory, h: Hist, from: u64, idx: Register, bits
         {
             let n = i.immediate(1);
             let count = match jcc? {
-                Mnemonic::Ja => n.checked_add(1)?,
-                Mnemonic::Jae => n,
+                (Mnemonic::Ja, false) | (Mnemonic::Jbe, true) => n.checked_add(1)?,
+                (Mnemonic::Jae, false) | (Mnemonic::Jb, true) => n,
                 _ => return None,
             };
             return (count > 0 && count <= MAX_CASES).then_some(Bound { count, byte_tab });
@@ -177,6 +182,14 @@ fn bound(f: &mut InstructionInfoFactory, h: Hist, from: u64, idx: Register, bits
                     }
                 }
                 Mnemonic::Mov | Mnemonic::Movsxd | Mnemonic::Movzx if op1_reg => cur = i.op1_register().full_register(),
+                // Sign-extends eax into rax: the same register.
+                Mnemonic::Cdqe => {}
+                // `and idx, 2^k-1` bounds the index without a compare.
+                Mnemonic::And if i.op0_kind() == OpKind::Register && is_imm(i.op1_kind()) => {
+                    let m = mask(i.immediate(1), 32);
+                    let count = m.checked_add(1)?;
+                    return (count.is_power_of_two() && count <= MAX_CASES).then_some(Bound { count, byte_tab });
+                }
                 _ => return None,
             }
         }
@@ -253,5 +266,26 @@ pub(crate) fn resolve(img: &Image, h: Hist, jmp: &Instruction) -> Ind {
             }
         }
         _ => Ind::Unknown,
+    }
+}
+
+/// Address an instruction forms with `lea r,[rip+X]` / `lea r,[abs]` / `mov r,imm` / `push imm`
+/// (a reference that may point at code).
+pub(crate) fn code_ref(i: &Instruction, bits: u32) -> Option<u64> {
+    match i.mnemonic() {
+        Mnemonic::Lea if i.op1_kind() == OpKind::Memory => {
+            if i.is_ip_rel_memory_operand() {
+                Some(i.ip_rel_memory_address())
+            } else if i.memory_base() == Register::None && i.memory_index() == Register::None {
+                Some(mask(i.memory_displacement64(), bits))
+            } else {
+                None
+            }
+        }
+        Mnemonic::Mov if i.op0_kind() == OpKind::Register && matches!(i.op1_kind(), OpKind::Immediate32 | OpKind::Immediate64) => {
+            Some(mask(i.immediate(1), bits))
+        }
+        Mnemonic::Push if bits == 32 && i.op0_kind() == OpKind::Immediate32 => Some(i.immediate(0)),
+        _ => None,
     }
 }

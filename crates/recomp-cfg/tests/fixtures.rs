@@ -443,7 +443,7 @@ fn a64_cfg_exact() {
 
 #[test]
 fn cli_writes_loadable_program() {
-    let dir = std::env::temp_dir().join(format!("recomp-cfg-test-{}", std::process::id()));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("recomp-cfg-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let bin = dir.join("code.bin");
     let out = dir.join("program.json");
@@ -502,7 +502,7 @@ fn x64_straight_line_and_gap_scan() {
     assert_eq!(p.functions.len(), 1);
     assert_eq!(func(&p, B).blocks, vec![blk(B, 0x00, 0x09, &[(Return, None)])]);
     assert!(!func(&p, B).no_return);
-    let (p, _) = analyze(&img, &Manifest::default(), &Options { scan_gaps: true });
+    let (p, _) = analyze(&img, &Manifest::default(), &Options { scan_gaps: true, ..Default::default() });
     assert_eq!(p.functions.len(), 2);
     assert_eq!(func(&p, B + 0x10).blocks, vec![blk(B, 0x10, 0x19, &[(Return, None)])]);
 }
