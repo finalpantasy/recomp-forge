@@ -1,0 +1,7 @@
+recomp-lift NOTICE
+
+No third-party source code or tables are copied into this crate. Instruction semantics were
+written from the Arm Architecture Reference Manual (A64 encoding index and pseudocode).
+
+Test-only dependency: disarm64 (crates.io, "Unlicense OR MIT") is used as an independent
+decoder in tests/decoder_xcheck.rs. It is not linked into the library or the binary.
