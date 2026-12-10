@@ -39,7 +39,13 @@ impl Mem {
         if img.arch == Arch::X86 && obj.format() == object::BinaryFormat::Elf {
             bail!("32-bit ELF is not supported");
         }
-        Ok(Mem { img, format, ptr, fake_names, syms })
+        Ok(Mem {
+            img,
+            format,
+            ptr,
+            fake_names,
+            syms,
+        })
     }
 
     pub fn is_fake(a: u64) -> bool {
@@ -52,13 +58,19 @@ impl Mem {
             let base = a & !(FAKE_STRIDE - 1);
             return self.fake_names.get(&base).map(|s| s.as_str());
         }
-        self.syms.iter().find(|(_, s, sz)| a >= *s && a < *s + (*sz).max(0x80)).map(|(n, _, _)| n.as_str())
+        self.syms
+            .iter()
+            .find(|(_, s, sz)| a >= *s && a < *s + (*sz).max(0x80))
+            .map(|(n, _, _)| n.as_str())
     }
 
     pub fn is_code(&self, a: u64) -> bool {
         if Self::is_fake(a) {
             let name = self.symbol_covering(a).unwrap_or("");
-            return !(name.starts_with("_ZTV") || name.starts_with("_ZTI") || name.starts_with("_ZTS") || name.starts_with("_ZTT"));
+            return !(name.starts_with("_ZTV")
+                || name.starts_with("_ZTI")
+                || name.starts_with("_ZTS")
+                || name.starts_with("_ZTT"));
         }
         self.img.is_exec(Addr(a))
     }
@@ -81,34 +93,58 @@ impl Mem {
 
     /// Non-executable sections with file data: where RTTI structures live.
     pub fn data_sections(&self) -> impl Iterator<Item = &recomp_core::Section> {
-        self.img.sections.iter().filter(|s| !s.perms.x && !s.data.is_empty())
+        self.img
+            .sections
+            .iter()
+            .filter(|s| !s.perms.x && !s.data.is_empty())
     }
 }
 
 fn apply_elf_relocs(obj: &object::File, img: &mut Image, fake_names: &mut HashMap<u64, String>) {
-    let Some(rels) = obj.dynamic_relocations() else { return };
+    let Some(rels) = obj.dynamic_relocations() else {
+        return;
+    };
     let mut syms: HashMap<object::SymbolIndex, (String, u64, bool)> = HashMap::new();
     for s in obj.dynamic_symbols() {
-        syms.insert(s.index(), (s.name().unwrap_or("").to_string(), s.address(), s.is_undefined()));
+        syms.insert(
+            s.index(),
+            (
+                s.name().unwrap_or("").to_string(),
+                s.address(),
+                s.is_undefined(),
+            ),
+        );
     }
     let aarch64 = img.arch == Arch::Aarch64;
     let mut fake_of: HashMap<String, u64> = HashMap::new();
     let mut writes: Vec<(u64, u64)> = Vec::new();
     for (off, r) in rels {
-        let RelocationFlags::Elf { r_type } = r.flags() else { continue };
+        let RelocationFlags::Elf { r_type } = r.flags() else {
+            continue;
+        };
         // (relative, absolute-symbol 64, glob-dat) per architecture
-        let (rel, abs, glob) = if aarch64 { (1027, 257, 1025) } else { (8, 1, 6) };
+        let (rel, abs, glob) = if aarch64 {
+            (1027, 257, 1025)
+        } else {
+            (8, 1, 6)
+        };
         let val = if r_type == rel {
             r.addend() as u64
         } else if r_type == abs || r_type == glob {
-            let RelocationTarget::Symbol(i) = r.target() else { continue };
-            let Some((name, addr, undef)) = syms.get(&i) else { continue };
+            let RelocationTarget::Symbol(i) = r.target() else {
+                continue;
+            };
+            let Some((name, addr, undef)) = syms.get(&i) else {
+                continue;
+            };
             let base = if *undef || *addr == 0 {
                 if name.is_empty() {
                     continue;
                 }
                 let n = fake_of.len() as u64;
-                let f = *fake_of.entry(name.clone()).or_insert(FAKE_BASE + (n + 1) * FAKE_STRIDE);
+                let f = *fake_of
+                    .entry(name.clone())
+                    .or_insert(FAKE_BASE + (n + 1) * FAKE_STRIDE);
                 fake_names.insert(f, name.clone());
                 f
             } else {
@@ -121,7 +157,11 @@ fn apply_elf_relocs(obj: &object::File, img: &mut Image, fake_names: &mut HashMa
         writes.push((off, val));
     }
     for (off, val) in writes {
-        if let Some(s) = img.sections.iter_mut().find(|s| off >= s.vaddr.0 && off + 8 <= s.vaddr.0 + s.data.len() as u64) {
+        if let Some(s) = img
+            .sections
+            .iter_mut()
+            .find(|s| off >= s.vaddr.0 && off + 8 <= s.vaddr.0 + s.data.len() as u64)
+        {
             let o = (off - s.vaddr.0) as usize;
             s.data[o..o + 8].copy_from_slice(&val.to_le_bytes());
         }

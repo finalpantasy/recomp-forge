@@ -39,7 +39,11 @@ impl<'a> P<'a> {
                 self.i += 1;
                 if self.eat(b'$') {
                     let name = self.simple()?;
-                    let mut sub = P { s: self.s, i: self.i, names: Vec::new() };
+                    let mut sub = P {
+                        s: self.s,
+                        i: self.i,
+                        names: Vec::new(),
+                    };
                     let mut args = Vec::new();
                     while sub.peek()? != b'@' {
                         args.push(sub.arg()?);
@@ -176,7 +180,11 @@ pub fn demangle_td(raw: &str) -> Option<(String, &'static str)> {
         b'W' if b.get(1) == Some(&b'4') => ("enum", 2),
         _ => return None,
     };
-    let mut p = P { s: b, i: skip, names: Vec::new() };
+    let mut p = P {
+        s: b,
+        i: skip,
+        names: Vec::new(),
+    };
     let n = p.qualified()?;
     if p.peek() == Some(b'@') {
         p.i += 1;
@@ -190,9 +198,15 @@ mod tests {
     #[test]
     fn names() {
         assert_eq!(demangle_td(".?AVFoo@@").unwrap(), ("Foo".into(), "class"));
-        assert_eq!(demangle_td(".?AUN@ns@@").unwrap(), ("ns::N".into(), "struct"));
+        assert_eq!(
+            demangle_td(".?AUN@ns@@").unwrap(),
+            ("ns::N".into(), "struct")
+        );
         assert_eq!(demangle_td(".?AU?$T1@H@ns@@").unwrap().0, "ns::T1<int>");
-        assert_eq!(demangle_td(".?AV?$Vec@V?$Foo@H@@PEAD@a@b@@").unwrap().0, "b::a::Vec<Foo<int>, char*>");
+        assert_eq!(
+            demangle_td(".?AV?$Vec@V?$Foo@H@@PEAD@a@b@@").unwrap().0,
+            "b::a::Vec<Foo<int>, char*>"
+        );
         assert_eq!(demangle_td(".?AVA@B@@").unwrap().0, "B::A");
     }
 }

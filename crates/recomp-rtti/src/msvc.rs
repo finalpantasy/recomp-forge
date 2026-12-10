@@ -40,11 +40,21 @@ pub fn scan(m: &Mem) -> Result<Output> {
             let d = &s.data;
             let mut i = 2 * m.ptr;
             while i + 4 < d.len() {
-                if d[i] == b'.' && d[i + 1] == b'?' && d[i + 2] == b'A' && matches!(d[i + 3], b'V' | b'U' | b'T' | b'W') {
+                if d[i] == b'.'
+                    && d[i + 1] == b'?'
+                    && d[i + 2] == b'A'
+                    && matches!(d[i + 3], b'V' | b'U' | b'T' | b'W')
+                {
                     if let Some(end) = d[i..].iter().take(4096).position(|&c| c == 0) {
                         let name = &d[i..i + end];
-                        if end > 5 && name.ends_with(b"@@") && name.iter().all(|&c| (0x20..0x7f).contains(&c)) {
-                            v.push((s.vaddr.0 + (i as u64) - 2 * ptr, String::from_utf8_lossy(name).into_owned()));
+                        if end > 5
+                            && name.ends_with(b"@@")
+                            && name.iter().all(|&c| (0x20..0x7f).contains(&c))
+                        {
+                            v.push((
+                                s.vaddr.0 + (i as u64) - 2 * ptr,
+                                String::from_utf8_lossy(name).into_owned(),
+                            ));
                         }
                     }
                     i += 4;
@@ -68,11 +78,24 @@ pub fn scan(m: &Mem) -> Result<Output> {
                 let w = |o: usize| u32::from_le_bytes(d[i + o..i + o + 4].try_into().unwrap());
                 if w(0) == want_sig && w(4) < 0x100_0000 && w(8) < 0x100_0000 {
                     let a = s.vaddr.0 + i as u64;
-                    let td = if x64 { base + w(12) as u64 } else { w(12) as u64 };
-                    let chd = if x64 { base + w(16) as u64 } else { w(16) as u64 };
+                    let td = if x64 {
+                        base + w(12) as u64
+                    } else {
+                        w(12) as u64
+                    };
+                    let chd = if x64 {
+                        base + w(16) as u64
+                    } else {
+                        w(16) as u64
+                    };
                     let self_ok = !x64 || w(20) as u64 == a - base;
                     if self_ok && tds.contains_key(&td) && m.img.section_at(Addr(chd)).is_some() {
-                        v.push(Col { addr: a, offset: w(4), td, chd });
+                        v.push(Col {
+                            addr: a,
+                            offset: w(4),
+                            td,
+                            chd,
+                        });
                     }
                 }
                 i += 4;
@@ -92,7 +115,11 @@ pub fn scan(m: &Mem) -> Result<Output> {
             let step = m.ptr;
             let mut i = 0;
             while i + step <= d.len() {
-                let w = if x64 { u64::from_le_bytes(d[i..i + 8].try_into().unwrap()) } else { u32::from_le_bytes(d[i..i + 4].try_into().unwrap()) as u64 };
+                let w = if x64 {
+                    u64::from_le_bytes(d[i..i + 8].try_into().unwrap())
+                } else {
+                    u32::from_le_bytes(d[i..i + 4].try_into().unwrap()) as u64
+                };
                 if let Some(&ci) = col_idx.get(&w) {
                     v.push((ci, s.vaddr.0 + i as u64 + ptr));
                 }
@@ -148,11 +175,15 @@ pub fn scan(m: &Mem) -> Result<Output> {
             let n = (n as usize).min(4096);
             let mut entries = Vec::new();
             for k in 0..n {
-                let Some(bcd) = target(m, arr + (k as u64) * 4) else { break };
-                let (Some(btd), Some(contained)) = (target(m, bcd), u32_at(m, bcd + 4)) else { break };
+                let Some(bcd) = target(m, arr + (k as u64) * 4) else {
+                    break;
+                };
+                let (Some(btd), Some(contained)) = (target(m, bcd), u32_at(m, bcd + 4)) else {
+                    break;
+                };
                 let mdisp = u32_at(m, bcd + 8).unwrap_or(0) as i32 as i64;
                 let pdisp = u32_at(m, bcd + 12).unwrap_or(0) as i32 as i64;
-                
+
                 entries.push((btd, contained as usize, mdisp, pdisp));
             }
             // entry 0 is the class itself; the rest is a preorder list, `contained` = descendants
@@ -176,7 +207,14 @@ pub fn scan(m: &Mem) -> Result<Output> {
                 });
             }
         }
-        classes.push(Class { name, mangled, typeinfo: Addr(*td), kind, bases, vtables });
+        classes.push(Class {
+            name,
+            mangled,
+            typeinfo: Addr(*td),
+            kind,
+            bases,
+            vtables,
+        });
     }
     Ok(Output {
         schema: SCHEMA,

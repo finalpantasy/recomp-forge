@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 #[derive(Parser)]
-#[command(name = "recomp-rtti", about = "Recover C++ classes, bases and vtables from MSVC / Itanium RTTI")]
+#[command(
+    name = "recomp-rtti",
+    about = "Recover C++ classes, bases and vtables from MSVC / Itanium RTTI"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -47,13 +50,21 @@ enum Cmd {
 
 fn run(c: &Common) -> Result<recomp_rtti::model::Output> {
     let t = Instant::now();
-    let bytes = std::fs::read(&c.binary).with_context(|| format!("reading {}", c.binary.display()))?;
+    let bytes =
+        std::fs::read(&c.binary).with_context(|| format!("reading {}", c.binary.display()))?;
     let mut out = recomp_rtti::scan(&bytes)?;
     if let Some(p) = &c.program {
         recomp_rtti::annotate(&mut out, &Program::load(p)?);
     }
     let (cl, v, s) = out.totals();
-    eprintln!("{}: {} classes, {} vtables, {} slots in {:.2?}", out.abi, cl, v, s, t.elapsed());
+    eprintln!(
+        "{}: {} classes, {} vtables, {} slots in {:.2?}",
+        out.abi,
+        cl,
+        v,
+        s,
+        t.elapsed()
+    );
     Ok(out)
 }
 
@@ -74,11 +85,16 @@ fn main() -> Result<()> {
             let out = run(&c)?;
             for cl in out.find_classes(&class) {
                 for v in &cl.vtables {
-                    println!("{} vtable {} offset_to_top {}", cl.name, v.address, v.offset_to_top);
+                    println!(
+                        "{} vtable {} offset_to_top {}",
+                        cl.name, v.address, v.offset_to_top
+                    );
                     for (i, s) in v.slots.iter().enumerate() {
                         let info = v.slot_info.as_ref().map(|x| &x[i]);
                         let tag = match info {
-                            Some(x) if x.is_function => x.name.clone().unwrap_or_else(|| "function".into()),
+                            Some(x) if x.is_function => {
+                                x.name.clone().unwrap_or_else(|| "function".into())
+                            }
                             Some(_) => "NOT-A-FUNCTION-ENTRY".into(),
                             None => String::new(),
                         };

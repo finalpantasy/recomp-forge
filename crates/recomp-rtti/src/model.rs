@@ -70,7 +70,12 @@ pub struct Output {
 impl Output {
     pub fn totals(&self) -> (usize, usize, usize) {
         let v: usize = self.classes.iter().map(|c| c.vtables.len()).sum();
-        let s: usize = self.classes.iter().flat_map(|c| &c.vtables).map(|v| v.slots.len()).sum();
+        let s: usize = self
+            .classes
+            .iter()
+            .flat_map(|c| &c.vtables)
+            .map(|v| v.slots.len())
+            .sum();
         (self.classes.len(), v, s)
     }
 
@@ -78,7 +83,8 @@ impl Output {
         for c in &mut self.classes {
             c.vtables.sort_by_key(|v| v.address);
         }
-        self.classes.sort_by(|a, b| a.name.cmp(&b.name).then(a.typeinfo.cmp(&b.typeinfo)));
+        self.classes
+            .sort_by(|a, b| a.name.cmp(&b.name).then(a.typeinfo.cmp(&b.typeinfo)));
     }
 
     pub fn tsv(&self) -> String {
@@ -101,7 +107,10 @@ impl Output {
     }
 
     pub fn find_classes(&self, name: &str) -> Vec<&Class> {
-        self.classes.iter().filter(|c| c.name == name || c.mangled == name).collect()
+        self.classes
+            .iter()
+            .filter(|c| c.name == name || c.mangled == name)
+            .collect()
     }
 
     /// Match a vtable address (exact) or a function address (any slot that holds it).

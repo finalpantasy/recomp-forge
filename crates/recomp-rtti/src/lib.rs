@@ -24,15 +24,25 @@ pub fn scan(bytes: &[u8]) -> Result<Output> {
 /// Fill `slot_info` from a recomp-cfg Program: is each slot a function entry, and its name.
 pub fn annotate(out: &mut Output, prog: &Program) {
     use std::collections::HashMap;
-    let map: HashMap<Addr, Option<&str>> = prog.functions.iter().map(|f| (f.entry, f.name.as_deref())).collect();
+    let map: HashMap<Addr, Option<&str>> = prog
+        .functions
+        .iter()
+        .map(|f| (f.entry, f.name.as_deref()))
+        .collect();
     for c in &mut out.classes {
         for v in &mut c.vtables {
             v.slot_info = Some(
                 v.slots
                     .iter()
                     .map(|s| match map.get(s) {
-                        Some(n) => SlotInfo { is_function: true, name: n.map(|x| x.to_string()) },
-                        None => SlotInfo { is_function: false, name: None },
+                        Some(n) => SlotInfo {
+                            is_function: true,
+                            name: n.map(|x| x.to_string()),
+                        },
+                        None => SlotInfo {
+                            is_function: false,
+                            name: None,
+                        },
                     })
                     .collect(),
             );
