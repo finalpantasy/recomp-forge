@@ -12,6 +12,7 @@ pub mod interp;
 pub mod ir;
 pub mod passes;
 pub mod rust_backend;
+pub mod x64;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,10 @@ pub struct Stats {
     pub skipped: usize,
     pub insns: usize,
     pub unhandled: usize,
+    /// Functions lifted with no unhandled instruction.
+    pub clean_functions: usize,
+    /// Address of every unhandled instruction.
+    pub unhandled_at: Vec<u64>,
     pub passes: passes::PassStats,
 }
 
@@ -51,7 +56,8 @@ impl Stats {
             "functions {} (skipped {}), instructions {}, unhandled {}\n\
              blocks {} -> {} after merge ({} merged)\n\
              ops {} -> {}; constants folded {}, addresses folded {}\n\
-             flag reads forwarded {}, flag ops removed {}, dead writes removed {}",
+             flag reads forwarded {}, flag ops removed {}, dead writes removed {}\n\
+             functions with 0 unhandled instructions {} of {}",
             self.functions,
             self.skipped,
             self.insns,
@@ -65,7 +71,9 @@ impl Stats {
             p.addrs_folded,
             p.flag_reads_forwarded,
             p.flag_ops_removed,
-            p.dead_writes_removed
+            p.dead_writes_removed,
+            self.clean_functions,
+            self.functions
         )
     }
 }
@@ -78,12 +86,11 @@ pub fn lift_program(
     optimize: bool,
     abi: &passes::AbiConfig,
 ) -> Result<(Vec<ir::Func>, Stats)> {
-    if prog.arch != Arch::Aarch64 {
-        bail!(
-            "only the AArch64 frontend exists so far (program arch {:?})",
-            prog.arch
-        );
-    }
+    let x64 = match prog.arch {
+        Arch::Aarch64 => false,
+        Arch::X86_64 => true,
+        a => bail!("no frontend for program arch {a:?} (AArch64 and x86-64 exist)"),
+    };
     let mut stats = Stats::default();
     let mut out = Vec::new();
     for f in &prog.functions {
@@ -94,7 +101,15 @@ pub fn lift_program(
             stats.skipped += 1;
             continue;
         }
-        let l = a64::lift_function(img, f);
+        let l = if x64 {
+            x64::lift_function(img, f)
+        } else {
+            a64::lift_function(img, f)
+        };
+        if l.unhandled == 0 {
+            stats.clean_functions += 1;
+        }
+        stats.unhandled_at.extend(l.unhandled_words.iter().map(|w| w.0));
         let mut func = l.func;
         stats.functions += 1;
         stats.insns += l.insns;
