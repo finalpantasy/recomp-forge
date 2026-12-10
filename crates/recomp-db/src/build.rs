@@ -3,12 +3,10 @@
 use crate::fmt::{bias, t, Writer};
 use crate::scan::{scan_function, Acc, Ctx};
 use anyhow::Result;
-use object::read::pe::{ImageNtHeaders, ImageThunkData};
 use rayon::prelude::*;
 use recomp_core::{Arch, Image, Program, SymbolKind};
 use std::collections::{HashMap, HashSet};
 
-const LE: object::LittleEndian = object::LittleEndian;
 
 #[derive(Default)]
 struct Blob {
@@ -29,44 +27,6 @@ impl Blob {
         let o = self.b.len() as u64;
         self.b.extend_from_slice(s.as_bytes());
         o
-    }
-}
-
-fn pe_imports<'a, Pe: ImageNtHeaders>(f: &object::read::pe::PeFile<'a, Pe, &'a [u8]>, base: u64) -> Vec<(u64, String)> {
-    let mut out = Vec::new();
-    let psz = std::mem::size_of::<Pe::ImageThunkData>() as u64;
-    let Ok(Some(table)) = f.data_directories().import_table(f.data(), &f.section_table()) else { return out };
-    let Ok(mut descs) = table.descriptors() else { return out };
-    while let Ok(Some(d)) = descs.next() {
-        let lib = table.name(d.name.get(LE)).map(|n| String::from_utf8_lossy(n).to_lowercase()).unwrap_or_default();
-        let first = d.first_thunk.get(LE);
-        let orig = match d.original_first_thunk.get(LE) {
-            0 => first,
-            o => o,
-        };
-        let Ok(mut thunks) = table.thunks(orig) else { continue };
-        let mut i = 0u64;
-        while let Ok(Some(th)) = thunks.next::<Pe>() {
-            let name = if th.is_ordinal() {
-                format!("{lib}!#{}", th.ordinal())
-            } else {
-                match table.hint_name(th.address()) {
-                    Ok((_, n)) => format!("{lib}!{}", String::from_utf8_lossy(n)),
-                    Err(_) => format!("{lib}!?"),
-                }
-            };
-            out.push((base + first as u64 + i * psz, name));
-            i += 1;
-        }
-    }
-    out
-}
-
-fn imports(bytes: &[u8], base: u64) -> Vec<(u64, String)> {
-    match object::File::parse(bytes) {
-        Ok(object::File::Pe64(f)) => pe_imports::<object::pe::ImageNtHeaders64>(&f, base),
-        Ok(object::File::Pe32(f)) => pe_imports::<object::pe::ImageNtHeaders32>(&f, base),
-        _ => Vec::new(),
     }
 }
 
@@ -150,8 +110,8 @@ fn scan_vtables(img: &Image, entries: &HashSet<u64>) -> (Vec<[u64; 4]>, Vec<[u64
     (vt, ent)
 }
 
-/// Build the database bytes. `file_bytes` is the original binary (used for PE import tables).
-pub fn build(img: &Image, prog: &Program, file_bytes: Option<&[u8]>) -> Result<Vec<u8>> {
+/// Build the database bytes. `file_bytes` is kept for API compatibility (imports now come from `img`).
+pub fn build(img: &Image, prog: &Program, _file_bytes: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut blob = Blob::default();
     let cx = Ctx { img, ranges: img.sections.iter().map(|s| (s.vaddr.0, s.vaddr.0 + s.size)).collect() };
     let acc = prog
@@ -202,11 +162,10 @@ pub fn build(img: &Image, prog: &Program, file_bytes: Option<&[u8]>) -> Result<V
 
     // imports
     let mut imps: Vec<[u64; 3]> = Vec::new();
-    if let Some(b) = file_bytes {
-        for (a, n) in imports(b, img.base.0) {
-            let (o, l) = blob.name(&n);
-            imps.push([a, o, l]);
-        }
+    // IAT slots come from the image (recomp-core reads the PE import directory)
+    for s in img.symbols.iter().filter(|s| s.kind == SymbolKind::Import && s.addr.0 != 0) {
+        let (o, l) = blob.name(&s.name);
+        imps.push([s.addr.0, o, l]);
     }
     imps.sort_unstable();
 

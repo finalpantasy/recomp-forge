@@ -13,5 +13,5 @@ pub mod image;
 pub mod program;
 
 pub use addr::Addr;
-pub use image::{Arch, Image, Perms, Section, Symbol, SymbolKind};
+pub use image::{pe_exports, pe_import_slots, Arch, Image, PeExport, Perms, Section, Symbol, SymbolKind};
 pub use program::{Block, Edge, EdgeKind, Function, JumpTable, Program, SCHEMA_VERSION};
