@@ -10,7 +10,9 @@ use recomp_lift::{c_backend, lift_program, passes::AbiConfig};
 use recomp_nx::elf::{to_elf, ElfOptions};
 use recomp_nx::fromelf::{build_nso, FromElfOpts};
 use recomp_nx::module::{LoadOpts, Module};
-use recomp_oracle::case::{hex_encode, Abi, Arch, ArgSpecRaw, Case, CaseFile, CodeSpec, CompareSpec};
+use recomp_oracle::case::{
+    hex_encode, Abi, Arch, ArgSpecRaw, Case, CaseFile, CodeSpec, CompareSpec,
+};
 use recomp_oracle::dll::DllCandidate;
 use recomp_oracle::emu::UnicornRef;
 use recomp_oracle::{run_diff, Oracle};
@@ -24,13 +26,26 @@ const BASE: u64 = 0x10000;
 const INPUTS: u64 = 2000;
 
 fn int(min: i64, max: i64) -> ArgSpecRaw {
-    ArgSpecRaw::Int { min: Some(min), max: Some(max), value: None }
+    ArgSpecRaw::Int {
+        min: Some(min),
+        max: Some(max),
+        value: None,
+    }
 }
 fn any() -> ArgSpecRaw {
-    ArgSpecRaw::Int { min: None, max: None, value: None }
+    ArgSpecRaw::Int {
+        min: None,
+        max: None,
+        value: None,
+    }
 }
 fn buf(size: u64) -> ArgSpecRaw {
-    ArgSpecRaw::Buf { size, region: None, addr: None, data: None }
+    ArgSpecRaw::Buf {
+        size,
+        region: None,
+        addr: None,
+        data: None,
+    }
 }
 
 /// (symbol, args, number of return registers compared, compare the data region)
@@ -43,7 +58,12 @@ fn corpus() -> Vec<(&'static str, Vec<ArgSpecRaw>, usize, bool)> {
         ("mulhi_s", vec![any(), any()], 1, false),
         ("popcount_swar", vec![any()], 1, false),
         ("mix64", vec![any()], 1, false),
-        ("clamp", vec![any(), int(-1000, 1000), int(-1000, 1000)], 1, false),
+        (
+            "clamp",
+            vec![any(), int(-1000, 1000), int(-1000, 1000)],
+            1,
+            false,
+        ),
         ("absdiff_max", vec![any(), any(), any()], 1, false),
         ("reverse_buf", vec![buf(64), int(0, 64)], 0, true),
         ("xor_stream", vec![buf(64), int(0, 64), any()], 1, true),
@@ -55,20 +75,32 @@ fn corpus() -> Vec<(&'static str, Vec<ArgSpecRaw>, usize, bool)> {
 }
 
 fn clang_dir() -> Option<PathBuf> {
-    let d = std::env::var_os("RECOMP_CLANG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("A:/dev/toolchains/llvm-mingw/bin"));
-    d.join("clang.exe").exists().then_some(d)
+    if let Some(d) = std::env::var_os("RECOMP_CLANG_DIR").map(PathBuf::from) {
+        return d.join("clang.exe").exists().then_some(d);
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .find(|d| d.join("clang.exe").exists() && d.join("x86_64-w64-mingw32-clang.exe").exists())
 }
 
 fn run(cmd: &mut Command, what: &str) {
-    let out = cmd.output().unwrap_or_else(|e| panic!("{what}: cannot start: {e}"));
-    assert!(out.status.success(), "{what} failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    let out = cmd
+        .output()
+        .unwrap_or_else(|e| panic!("{what}: cannot start: {e}"));
+    assert!(
+        out.status.success(),
+        "{what} failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// Flat bytes of every section with file data, from `BASE` to the image end.
 fn flat_image(img: &Image) -> Vec<u8> {
-    let end = img.sections.iter().map(|s| s.vaddr.0 + s.size).max().unwrap();
+    let end = img
+        .sections
+        .iter()
+        .map(|s| s.vaddr.0 + s.size)
+        .max()
+        .unwrap();
     let mut v = vec![0u8; (end - BASE) as usize];
     for s in &img.sections {
         if s.vaddr.0 < BASE || s.data.is_empty() {
@@ -80,20 +112,29 @@ fn flat_image(img: &Image) -> Vec<u8> {
     v
 }
 
-
 /// The oracle case for one function plus the copy Unicorn runs. The whole image is the
 /// case's code (mapped at `BASE`, so ADRP pages and jump tables resolve), and the oracle
 /// starts Unicorn at `case.entry()` = the code base. The Unicorn copy therefore sets
 /// `code_base` to the function and marks the code region as data, which makes
 /// `UnicornRef` reload it from the shared window on every run.
-fn cases(flat: &[u8], entry: u64, name: &str, args: &[ArgSpecRaw], compare: CompareSpec) -> (Case, Case) {
+fn cases(
+    flat: &[u8],
+    entry: u64,
+    name: &str,
+    args: &[ArgSpecRaw],
+    compare: CompareSpec,
+) -> (Case, Case) {
     let file = CaseFile {
         name: Some(name.to_string()),
         arch: Arch::Aarch64,
         abi: Abi::Aapcs64,
         instruction_limit: Some(1_000_000),
         timeout_ms: None,
-        code: CodeSpec { bytes: Some(hex_encode(flat)), base: Some(BASE), ..Default::default() },
+        code: CodeSpec {
+            bytes: Some(hex_encode(flat)),
+            base: Some(BASE),
+            ..Default::default()
+        },
         regions: vec![],
         args: args.to_vec(),
         compare,
@@ -103,7 +144,11 @@ fn cases(flat: &[u8], entry: u64, name: &str, args: &[ArgSpecRaw], compare: Comp
     let o = (entry - BASE) as usize;
     at_entry.code_base = entry;
     at_entry.code = flat[o..o + 4].to_vec();
-    at_entry.regions.iter_mut().filter(|r| r.name == "code").for_each(|r| r.exec = false);
+    at_entry
+        .regions
+        .iter_mut()
+        .filter(|r| r.name == "code")
+        .for_each(|r| r.exec = false);
     (case, at_entry)
 }
 #[test]
@@ -121,7 +166,13 @@ fn switch_pipeline_matches_unicorn() {
     let so = work.join("corpus.so");
     run(
         Command::new(cdir.join("clang.exe"))
-            .args(["--target=aarch64-linux-gnu", "-O2", "-mgeneral-regs-only", "-fno-vectorize", "-fno-slp-vectorize"])
+            .args([
+                "--target=aarch64-linux-gnu",
+                "-O2",
+                "-mgeneral-regs-only",
+                "-fno-vectorize",
+                "-fno-slp-vectorize",
+            ])
             .args(["-fPIC", "-shared", "-nostdlib", "-fuse-ld=lld", "-o"])
             .arg(&so)
             .arg(&src),
@@ -129,10 +180,21 @@ fn switch_pipeline_matches_unicorn() {
     );
 
     // 2. ELF -> NSO -> ELF -> Image -> CFG -> Program JSON -> lifted C.
-    let nso = build_nso(&std::fs::read(&so).unwrap(), &FromElfOpts { compress: true }).expect("from-elf");
+    let nso = build_nso(
+        &std::fs::read(&so).unwrap(),
+        &FromElfOpts { compress: true },
+    )
+    .expect("from-elf");
     std::fs::write(work.join("corpus.nso"), &nso).unwrap();
     let module = Module::from_bytes(&nso, LoadOpts::default()).expect("NSO parses");
-    let elf = to_elf(&module, &ElfOptions { base: BASE, apply_relocs: true }).expect("to-elf");
+    let elf = to_elf(
+        &module,
+        &ElfOptions {
+            base: BASE,
+            apply_relocs: true,
+        },
+    )
+    .expect("to-elf");
     std::fs::write(work.join("corpus.elf"), &elf.bytes).unwrap();
     let img = Image::parse(&elf.bytes).expect("converted ELF parses");
     let (prog, _) = analyze(&img, &Manifest::default(), &Options::default());
@@ -143,7 +205,11 @@ fn switch_pipeline_matches_unicorn() {
     let corpus = corpus();
     let mut entries = BTreeMap::new(); // name -> entry
     for (name, ..) in &corpus {
-        let sym = img.symbols.iter().find(|s| s.name == *name).unwrap_or_else(|| panic!("symbol {name} missing after NSO round trip"));
+        let sym = img
+            .symbols
+            .iter()
+            .find(|s| s.name == *name)
+            .unwrap_or_else(|| panic!("symbol {name} missing after NSO round trip"));
         entries.insert(*name, sym.addr.0);
     }
     let abi = AbiConfig::default();
@@ -151,13 +217,17 @@ fn switch_pipeline_matches_unicorn() {
     let mut insns = BTreeMap::new();
     for (name, ..) in &corpus {
         let e = entries[name];
-        let (mut f, st) = lift_program(&img, &prog, &[e], true, &abi).unwrap_or_else(|err| panic!("lift {name}: {err}"));
+        let (mut f, st) = lift_program(&img, &prog, &[e], true, &abi)
+            .unwrap_or_else(|err| panic!("lift {name}: {err}"));
         assert_eq!(st.unhandled, 0, "{name}: unhandled instructions");
         insns.insert(*name, st.insns);
         funcs.append(&mut f);
     }
     let unit = c_backend::emit_unit(&funcs);
-    let lifted_names: BTreeMap<u64, String> = funcs.iter().map(|f| (f.entry_addr, f.name.clone())).collect();
+    let lifted_names: BTreeMap<u64, String> = funcs
+        .iter()
+        .map(|f| (f.entry_addr, f.name.clone()))
+        .collect();
     std::fs::write(work.join("lifted.c"), &unit).unwrap();
     std::fs::write(work.join("recomp_rt.h"), c_backend::RUNTIME_HEADER).unwrap();
     std::fs::write(
@@ -211,7 +281,9 @@ void rf_unhandled(GuestRegsA64 *r, GuestMem *m, uint64_t addr, uint32_t word) {
         let mut oracle = Oracle::new(&case, Box::new(uref));
         let mut cand = DllCandidate::load(&dll, &lifted_names[&e]).expect("DLL symbol");
         let rep = run_diff(&mut oracle, &mut cand, INPUTS, 0xE2E0 + i as u64);
-        let f = prog.function(recomp_core::Addr(e)).expect("function in program");
+        let f = prog
+            .function(recomp_core::Addr(e))
+            .expect("function in program");
         let ok = rep.first_failure.is_none() && rep.skipped == 0;
         let result = if rep.first_failure.is_some() {
             "MISMATCH".to_string()
@@ -220,10 +292,19 @@ void rf_unhandled(GuestRegsA64 *r, GuestMem *m, uint64_t addr, uint32_t word) {
         } else {
             "0 mismatches".to_string()
         };
-        rows.push((name.to_string(), insns[name], f.blocks.len(), rep.iterations, result));
+        rows.push((
+            name.to_string(),
+            insns[name],
+            f.blocks.len(),
+            rep.iterations,
+            result,
+        ));
         if !ok {
             if let Some(m) = &rep.minimal {
-                eprintln!("=== {name}: shrunk failing input {}\n{:#?}", m.input, m.mismatch);
+                eprintln!(
+                    "=== {name}: shrunk failing input {}\n{:#?}",
+                    m.input, m.mismatch
+                );
                 if let Some(t) = &rep.minimal_case_toml {
                     eprintln!("--- case TOML\n{t}");
                 }
@@ -236,7 +317,9 @@ void rf_unhandled(GuestRegsA64 *r, GuestMem *m, uint64_t addr, uint32_t word) {
         }
     }
 
-    let mut table = String::from("| function | guest instructions | blocks | inputs | result |\n|---|---:|---:|---:|---|\n");
+    let mut table = String::from(
+        "| function | guest instructions | blocks | inputs | result |\n|---|---:|---:|---:|---|\n",
+    );
     for (n, ins, b, it, r) in &rows {
         table += &format!("| {n} | {ins} | {b} | {it} | {r} |\n");
     }
@@ -246,11 +329,29 @@ void rf_unhandled(GuestRegsA64 *r, GuestMem *m, uint64_t addr, uint32_t word) {
     // against the lifted mulhi_s (differs whenever an operand has its top bit set).
     let (_, args, ..) = corpus.iter().find(|c| c.0 == "mulhi_u").unwrap();
     let e = entries["mulhi_u"];
-    let (case, at_entry) = cases(&flat, e, "control", args, CompareSpec { pc: false, ..Default::default() });
-    let mut oracle = Oracle::new(&case, Box::new(UnicornRef::new(&at_entry).expect("unicorn")));
-    let mut wrong = DllCandidate::load(&dll, &lifted_names[&entries["mulhi_s"]]).expect("DLL symbol");
+    let (case, at_entry) = cases(
+        &flat,
+        e,
+        "control",
+        args,
+        CompareSpec {
+            pc: false,
+            ..Default::default()
+        },
+    );
+    let mut oracle = Oracle::new(
+        &case,
+        Box::new(UnicornRef::new(&at_entry).expect("unicorn")),
+    );
+    let mut wrong =
+        DllCandidate::load(&dll, &lifted_names[&entries["mulhi_s"]]).expect("DLL symbol");
     let rep = run_diff(&mut oracle, &mut wrong, INPUTS, 1);
-    let m = rep.minimal.expect("negative control: the oracle missed a wrong candidate");
+    let m = rep
+        .minimal
+        .expect("negative control: the oracle missed a wrong candidate");
     println!("negative control (mulhi_u checked against lifted mulhi_s): caught after {} inputs, shrunk to {}", rep.iterations, m.input);
-    assert!(failed.is_empty(), "functions with mismatches or skipped inputs: {failed:?}");
+    assert!(
+        failed.is_empty(),
+        "functions with mismatches or skipped inputs: {failed:?}"
+    );
 }

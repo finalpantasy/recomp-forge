@@ -25,13 +25,13 @@ ourselves and checks the recompiled result against the original machine code.
 ## Run
 
 ```
-CARGO_TARGET_DIR=A:/dev/recomp-forge-targets/e2e \
+CARGO_TARGET_DIR=<target dir> \
   cargo --config <patch.toml from crates/recomp-oracle/BUILDING.md> test --release -p recomp-e2e -- --nocapture
 ```
 
 Unicorn needs the setup in `crates/recomp-oracle/BUILDING.md` (cmake, ninja, `LIBCLANG_PATH`).
 The clang directory comes from `RECOMP_CLANG_DIR` (it must hold `clang.exe` and
-`x86_64-w64-mingw32-clang.exe`, as llvm-mingw does), else `A:/dev/toolchains/llvm-mingw/bin`;
+`x86_64-w64-mingw32-clang.exe`, as llvm-mingw does), else the first PATH directory holding both;
 when neither exists the test prints a note and passes without checking anything. Build
 outputs (`corpus.so`, `corpus.nso`, `corpus.elf`, `program.json`, `lifted.c`, `lifted.dll`)
 stay in `<target>/tmp/recomp-e2e/`.
