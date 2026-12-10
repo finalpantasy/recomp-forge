@@ -111,6 +111,12 @@ fn reg_names_and_vals(case: &Case, r: &GuestRegs) -> Vec<(String, u64)> {
             if c.flags {
                 out.push(("rflags".into(), r.rflags & 0x8D5));
             }
+            for i in 0..c.vret.min(16) {
+                let lo = u64::from_le_bytes(r.xmm[i][..8].try_into().unwrap());
+                let hi = u64::from_le_bytes(r.xmm[i][8..].try_into().unwrap());
+                out.push((format!("xmm{i}.lo"), lo));
+                out.push((format!("xmm{i}.hi"), hi));
+            }
             if c.pc {
                 out.push(("rip".into(), r.rip));
             }

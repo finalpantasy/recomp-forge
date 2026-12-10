@@ -116,6 +116,7 @@ fn main() -> Result<()> {
             let a2b: std::collections::HashMap<u64, u64> = m.matches.iter().map(|r| (r.a_addr.0, r.b_addr.0)).collect();
             let mut named: Vec<_> = m.matches.iter().filter(|r| r.name.is_some()).collect();
             named.shuffle(&mut rand::rngs::StdRng::seed_from_u64(seed));
+            let mut tally = [0usize; 3];
             for r in named.into_iter().take(n) {
                 let (Some(&i), Some(&j)) = (sa.by_entry.get(&r.a_addr.0), sb.by_entry.get(&r.b_addr.0)) else { continue };
                 let (fa, fb) = (&sa.funcs[i], &sb.funcs[j]);
@@ -125,12 +126,27 @@ fn main() -> Result<()> {
                 let cb: std::collections::HashSet<u64> = fb.callees.iter().map(|&c| sb.funcs[c].entry).collect();
                 let mapped: Vec<u64> = fa.callees.iter().filter_map(|&c| a2b.get(&sa.funcs[c].entry).copied()).collect();
                 let agree = mapped.iter().filter(|x| cb.contains(x)).count();
+                // Doubtful: strings on both sides and none shared, strings on one side only (two or
+                // more), matched callees and none agreeing, or sizes more than 4x apart.
+                // Consistent: a shared string, or two or more agreeing callees covering at least half of
+                // the matched ones, with sizes within 2x. Plausible: everything else.
+                let ratio = fa.size.min(fb.size) as f64 / fa.size.max(fb.size).max(1) as f64;
+                let doubtful = (!ta.is_empty() && !tb.is_empty() && shared == 0)
+                    || (ta.len() >= 2 && tb.is_empty())
+                    || (tb.len() >= 2 && ta.is_empty())
+                    || (!mapped.is_empty() && agree == 0)
+                    || ratio < 0.25;
+                let consistent = !doubtful && ratio >= 0.5 && (shared > 0 || (agree >= 2 && agree * 2 >= mapped.len()));
+                let class = if doubtful { 2 } else if consistent { 0 } else { 1 };
+                tally[class] += 1;
+                print!("[{}] ", ["consistent", "plausible", "doubtful"][class]);
                 println!(
                     "{} kind={} strings a/b/shared {}/{}/{} callees a/b {}/{} mapped {} agree {} sizes {}/{}",
                     r.name.as_deref().unwrap_or(""), r.kind, ta.len(), tb.len(), shared,
                     fa.callees.len(), fb.callees.len(), mapped.len(), agree, fa.size, fb.size
                 );
             }
+            println!("verify: consistent {} plausible {} doubtful {}", tally[0], tally[1], tally[2]);
         }
         Cmd::Stats { map } => stats(&load(&map)?),
         Cmd::Explain { addr, map } => {

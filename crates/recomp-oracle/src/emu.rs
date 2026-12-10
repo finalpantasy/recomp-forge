@@ -57,6 +57,7 @@ mod uc {
         /// (guest addr, size) of writable regions that are synced each run.
         data: Vec<(u64, u64)>,
         entry: u64,
+        code_region: (u64, u64),
         limit: u64,
         timeout_us: u64,
     }
@@ -85,9 +86,31 @@ mod uc {
                 arch: case.arch,
                 data,
                 entry: case.entry(),
+                code_region: (case.code_base, case.region("code").size),
                 limit: case.instruction_limit,
                 timeout_us: case.timeout_us,
             })
+        }
+    }
+
+    impl UnicornRef {
+        /// Swap the function: write `code` (zero-padded to the original code region) and run from
+        /// `entry`. Everything else stays mapped; data and stack are re-synced on every run, so a
+        /// reloaded instance behaves like a fresh one. `code` must fit the code region.
+        pub fn reload_code(&mut self, code: &[u8], entry: u64) -> Result<(), String> {
+            let (base, size) = self.code_region;
+            if code.len() as u64 > size {
+                return Err(format!("code of {} bytes does not fit the {size}-byte code region", code.len()));
+            }
+            let mut buf = vec![0u8; size as usize];
+            buf[..code.len()].copy_from_slice(code);
+            e(self.uc.mem_protect(base, size, Prot::ALL), "mem_protect")?;
+            e(self.uc.mem_write(base, &buf), "mem_write(code)")?;
+            e(self.uc.mem_protect(base, size, Prot::READ | Prot::EXEC), "mem_protect")?;
+            self.entry = entry;
+            // Translated blocks of the previous function would otherwise still run.
+            e(self.uc.ctl_remove_cache(base, base + size), "remove_cache")?;
+            Ok(())
         }
     }
 
@@ -121,6 +144,9 @@ mod uc {
                         e(self.uc.reg_write(X64_R[i], arr[i]), "reg_write")?;
                     }
                     e(self.uc.reg_write(X::EFLAGS, r.rflags), "reg_write eflags")?;
+                    for i in 0..16 {
+                        e(self.uc.reg_write_long(X::XMM0 as i32 + i as i32, &r.xmm[i]), "reg_write xmm")?;
+                    }
                 }
             }
             let r = self.uc.emu_start(self.entry, SENTINEL, self.timeout_us, self.limit as usize);
@@ -169,6 +195,10 @@ mod uc {
                     r.r14 = arr[14];
                     r.r15 = arr[15];
                     r.rflags = e(self.uc.reg_read(X::EFLAGS), "reg_read eflags")?;
+                    for i in 0..16 {
+                        let q = e(self.uc.reg_read_long(X::XMM0 as i32 + i as i32), "reg_read xmm")?;
+                        r.xmm[i].copy_from_slice(&q[..16]);
+                    }
                     r.rip = pc;
                 }
             }

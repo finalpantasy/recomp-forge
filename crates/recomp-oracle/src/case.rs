@@ -117,7 +117,7 @@ pub struct CompareSpec {
     /// Final pc / rip must equal the sentinel.
     #[serde(default = "yes")]
     pub pc: bool,
-    /// Number of vector registers v0.. compared, all 128 bits (aarch64).
+    /// Number of vector registers compared, all 128 bits: v0.. (aarch64) or xmm0.. (x86-64).
     #[serde(default)]
     pub vret: usize,
     /// Names of memory regions to compare.
@@ -395,10 +395,7 @@ impl Case {
                     int_args += 1;
                 }
                 ArgSpecRaw::Float { min, max, double, bits } => {
-                    if !matches!(file.arch, Arch::Aarch64) {
-                        bail!("float args are supported for aarch64 cases only");
-                    }
-                    float_args += 1;
+                                        float_args += 1;
                     args.push(ArgSpec::Float { double: *double, min: *min, max: *max, bits: *bits });
                 }
             }
@@ -408,8 +405,12 @@ impl Case {
             Abi::Sysv64 => 6,
             Abi::Win64 => 4,
         };
-        if float_args > 8 {
-            bail!("{float_args} float args; AAPCS64 passes 8 in v0-v7 (stack args unsupported)");
+        let max_float = if file.abi == Abi::Win64 { 4 } else { 8 };
+        if float_args > max_float {
+            bail!("{float_args} float args; {:?} passes {max_float} in vector registers (stack args unsupported)", file.abi);
+        }
+        if file.abi == Abi::Win64 && int_args + float_args > 4 {
+            bail!("{} args; Win64 passes 4 by position (stack args unsupported)", int_args + float_args);
         }
         if int_args > max_int {
             bail!("{int_args} integer args; {:?} passes {max_int} in registers (stack args unsupported)", file.abi);
@@ -497,8 +498,27 @@ impl Case {
                     _ => &[1, 2, 8, 9],                  // rcx rdx r8 r9
                 };
                 let mut arr = [0u64; 18];
-                for (i, v) in vals.iter().enumerate() {
-                    arr[order[i]] = *v;
+                if self.abi == Abi::Win64 {
+                    // Win64: one slot per position (rcx/xmm0, rdx/xmm1, r8/xmm2, r9/xmm3).
+                    for (pos, (s, v)) in self.args.iter().zip(input).enumerate() {
+                        match (s, v) {
+                            (ArgSpec::Float { double, .. }, ArgVal::Float(b)) => {
+                                let n = if *double { 8 } else { 4 };
+                                r.xmm[pos][..n].copy_from_slice(&b.to_le_bytes()[..n]);
+                            }
+                            (_, ArgVal::Int(i)) => arr[order[pos]] = *i as u64,
+                            (ArgSpec::Buf { addr, .. }, ArgVal::Buf(_)) => arr[order[pos]] = *addr,
+                            _ => {}
+                        }
+                    }
+                } else {
+                    for (i, v) in vals.iter().enumerate() {
+                        arr[order[i]] = *v;
+                    }
+                    for (i, (b, d)) in fvals.iter().enumerate() {
+                        let n = if *d { 8 } else { 4 };
+                        r.xmm[i][..n].copy_from_slice(&b.to_le_bytes()[..n]);
+                    }
                 }
                 let shadow = if self.abi == Abi::Win64 { 32 } else { 0 };
                 let rsp = self.stack_top - 8 - shadow;

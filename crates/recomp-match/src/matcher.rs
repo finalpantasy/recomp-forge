@@ -222,9 +222,10 @@ impl<'s> Matcher<'s> {
         n
     }
 
-    fn sim(&self, x: usize, y: usize) -> (f64, bool) {
+    fn sim(&self, x: usize, y: usize) -> (f64, bool, bool) {
         let (fx, fy) = (&self.a.funcs[x], &self.b.funcs[y]);
         let same = self.cfg.mode == Mode::Same;
+        let cross = self.cfg.mode == Mode::Cross;
         let mut s = 0.0;
         let mut strong = false;
         let tx: HashSet<&String> = fx.tokens.iter().collect();
@@ -233,9 +234,19 @@ impl<'s> Matcher<'s> {
         let sx: Vec<&&String> = tx.iter().filter(|t| t.starts_with("s:")).collect();
         let sy: HashSet<&&String> = ty.iter().filter(|t| t.starts_with("s:")).collect();
         if !sx.is_empty() && !sy.is_empty() && !sx.iter().any(|t| sy.contains(t)) {
-            return (-10.0, false);
+            return (-10.0, false, false);
+        }
+        // Cross mode: one side reads two or more strings and the other none.
+        if cross {
+            let (nx, ny) = (sx.len(), sy.len());
+            if (nx >= 2 && ny == 0) || (ny >= 2 && nx == 0) {
+                return (-10.0, false, false);
+            }
         }
         let inter = tx.intersection(&ty).count();
+        let token_ev = inter > 0;
+        let mut vt_agree = false;
+        let mut callee_agree = 0;
         let union = tx.union(&ty).count();
         if union > 0 {
             if inter > 0 {
@@ -255,6 +266,7 @@ impl<'s> Matcher<'s> {
                 if cy.contains(m) {
                     s += 1.0;
                     agree += 1;
+                    callee_agree += 1;
                 } else {
                     s -= 1.0;
                 }
@@ -275,6 +287,7 @@ impl<'s> Matcher<'s> {
                 if fy.vt_refs.contains(w) {
                     s += 2.0;
                     strong = true;
+                    vt_agree = true;
                 } else {
                     s -= 1.0;
                 }
@@ -299,7 +312,10 @@ impl<'s> Matcher<'s> {
                 s += 1.0;
             }
         }
-        (s, strong)
+        // Cross mode: a pair with no token or vtable evidence needs two agreeing matched callees
+        // and sizes within a factor of two.
+        let gate = !cross || token_ev || vt_agree || (callee_agree >= 2 && r >= 0.5);
+        (s, strong, gate)
     }
 
     /// Mutual-best assignment between two candidate lists with a margin; ties rejected.
@@ -310,14 +326,14 @@ impl<'s> Matcher<'s> {
             return 0;
         }
         let single = ca.len() == 1 && cb.len() == 1;
-        let mut tab = vec![vec![(0.0f64, false); cb.len()]; ca.len()];
+        let mut tab = vec![vec![(0.0f64, false, false); cb.len()]; ca.len()];
         for (i, &x) in ca.iter().enumerate() {
             for (j, &y) in cb.iter().enumerate() {
-                let (mut s, st) = self.sim(x, y);
+                let (mut s, st, gate) = self.sim(x, y);
                 if rel == "callee" && i == j && ca.len() == cb.len() {
                     s += 0.5;
                 }
-                tab[i][j] = (s, st);
+                tab[i][j] = (s, st, gate);
             }
         }
         let mut out = vec![];
@@ -334,7 +350,7 @@ impl<'s> Matcher<'s> {
                 }
             }
             let j = best.1;
-            let (s, strong) = tab[i][j];
+            let (s, strong, gate) = tab[i][j];
             if s < 1.5 || s - second < 0.75 {
                 continue;
             }
@@ -347,6 +363,9 @@ impl<'s> Matcher<'s> {
                 fx.size.min(fy.size) as f64 / fx.size.max(fy.size).max(1) as f64
             };
             if !(strong || single && r >= 0.3) {
+                continue;
+            }
+            if !gate {
                 continue;
             }
             out.push((ca[i], cb[j], s));
@@ -396,7 +415,22 @@ impl<'s> Matcher<'s> {
     fn vtables(&mut self) -> usize {
         let (a, b) = (self.a, self.b);
         let weight = |cnt: &HashMap<usize, usize>, i: usize| 1.0 / *cnt.get(&i).unwrap_or(&1) as f64;
-        let mut cand: Vec<(usize, usize, f64)> = vec![];
+        // Slot alignment between two vtables. Equal lengths: slot k with slot k. Lengths that
+        // differ by one (cross mode): the longer table has the Itanium pair of destructor slots
+        // (D1, D0) where the shorter one has MSVC's single scalar-deleting destructor, so one
+        // slot of the longer table is skipped at position `skip`; the skipped slot is the
+        // complete-object destructor, and the surviving one (D0) pairs with the single slot.
+        let align = |la: usize, lb: usize, skip: usize| -> Vec<(usize, usize)> {
+            if la == lb {
+                (0..la).map(|k| (k, k)).collect()
+            } else if la > lb {
+                (0..la).filter(|&k| k != skip).enumerate().map(|(n, k)| (k, n)).collect()
+            } else {
+                (0..lb).filter(|&k| k != skip).enumerate().map(|(n, k)| (n, k)).collect()
+            }
+        };
+        let cross = self.cfg.mode == Mode::Cross;
+        let mut cand: Vec<(usize, usize, f64, usize)> = vec![];
         let mut by_len: HashMap<usize, Vec<usize>> = HashMap::new();
         for (j, v) in b.vtables.iter().enumerate() {
             if !self.vt_b2a.contains_key(&j) {
@@ -407,34 +441,65 @@ impl<'s> Matcher<'s> {
             if self.vt_a2b.contains_key(&i) {
                 continue;
             }
-            let Some(list) = by_len.get(&va.slots.len()) else { continue };
-            for &j in list {
-                let vb = &b.vtables[j];
-                let mut w = 0.0;
-                let mut bad = false;
-                for (sa, sb) in va.slots.iter().zip(&vb.slots) {
-                    match (sa, sb) {
-                        (Some(x), Some(y)) => match self.a2b.get(x) {
-                            Some(m) if m == y => w += weight(&self.vt_count_a, *x).min(weight(&self.vt_count_b, *y)),
-                            Some(_) => bad = true,
-                            None => {
-                                if self.b2a.contains_key(y) {
-                                    bad = true;
+            let la = va.slots.len();
+            let mut lens = vec![la];
+            if cross {
+                lens.push(la + 1);
+                if la > 1 {
+                    lens.push(la - 1);
+                }
+            }
+            for lb in lens {
+                let Some(list) = by_len.get(&lb) else { continue };
+                for &j in list {
+                    let vb = &b.vtables[j];
+                    // the skipped slot is on the longer table; equal lengths skip nothing
+                    let skips: Vec<usize> = if la == lb { vec![0] } else { (0..la.max(lb) - 1).collect() };
+                    let mut best: Option<(f64, usize, bool)> = None;
+                    for skip in skips {
+                        let mut w = 0.0;
+                        let mut bad = false;
+                        for (ka, kb) in align(la, lb, skip) {
+                            match (&va.slots[ka], &vb.slots[kb]) {
+                                (Some(x), Some(y)) => match self.a2b.get(x) {
+                                    Some(m) if m == y => w += weight(&self.vt_count_a, *x).min(weight(&self.vt_count_b, *y)),
+                                    Some(_) => bad = true,
+                                    None => {
+                                        if self.b2a.contains_key(y) {
+                                            bad = true;
+                                        }
+                                    }
+                                },
+                                (None, None) => {}
+                                _ => bad = true,
+                            }
+                        }
+                        if bad {
+                            continue;
+                        }
+                        match &mut best {
+                            Some(bst) if w == bst.0 => {
+                                if skip != bst.1 + 1 {
+                                    bst.2 = true;
                                 }
                             }
-                        },
-                        (None, None) => {}
-                        _ => bad = true,
+                            Some(bst) if w < bst.0 => {}
+                            _ => best = Some((w, skip, false)),
+                        }
                     }
-                }
-                if !bad && w >= 0.99 {
-                    cand.push((i, j, w));
+                    // an ambiguous alignment (two skip positions agree equally) is not used
+                    if let Some((w, skip, false)) = best {
+                        if w >= 0.99 {
+                            cand.push((i, j, w, skip));
+                        }
+                    }
                 }
             }
         }
         let mut best_a: HashMap<usize, (f64, usize, bool)> = HashMap::new();
         let mut best_b: HashMap<usize, (f64, usize, bool)> = HashMap::new();
-        for &(i, j, w) in &cand {
+        let skip_of: HashMap<(usize, usize), usize> = cand.iter().map(|&(i, j, _, s)| ((i, j), s)).collect();
+        for &(i, j, w, _) in &cand {
             for (m, k, o) in [(&mut best_a, i, j), (&mut best_b, j, i)] {
                 let e = m.entry(k).or_insert((f64::MIN, usize::MAX, false));
                 if w > e.0 {
@@ -453,10 +518,11 @@ impl<'s> Matcher<'s> {
             self.vt_b2a.insert(j, i);
             let (va, vb) = (&a.vtables[i], &b.vtables[j]);
             let class = va.class.clone().or_else(|| vb.class.clone());
-            for (k, (sa, sb)) in va.slots.iter().zip(&vb.slots).enumerate() {
-                if let (Some(x), Some(y)) = (sa, sb) {
+            let skip = skip_of[&(i, j)];
+            for (ka, kb) in align(va.slots.len(), vb.slots.len(), skip) {
+                if let (Some(x), Some(y)) = (&va.slots[ka], &vb.slots[kb]) {
                     let ev = vec![format!(
-                        "vtable {:#x}/{:#x}{} slot {k}, {w:.1} agreeing slots",
+                        "vtable {:#x}/{:#x}{} slot {ka}/{kb}, {w:.1} agreeing slots",
                         va.addr,
                         vb.addr,
                         class.as_deref().map(|c| format!(" ({c})")).unwrap_or_default()

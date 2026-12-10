@@ -17,7 +17,7 @@ pub struct GuestRegsA64 {
 
 /// x86-64 guest registers.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuestRegsX64 {
     pub rax: u64,
     pub rcx: u64,
@@ -37,6 +37,17 @@ pub struct GuestRegsX64 {
     pub r15: u64,
     pub rip: u64,
     pub rflags: u64,
+    /// xmm0-xmm15 (little-endian bytes). Appended after rflags so the integer offsets never move.
+    pub xmm: [[u8; 16]; 16],
+}
+
+impl Default for GuestRegsX64 {
+    fn default() -> Self {
+        GuestRegsX64 {
+            rax: 0, rcx: 0, rdx: 0, rbx: 0, rsp: 0, rbp: 0, rsi: 0, rdi: 0, r8: 0, r9: 0, r10: 0, r11: 0,
+            r12: 0, r13: 0, r14: 0, r15: 0, rip: 0, rflags: 0, xmm: [[0; 16]; 16],
+        }
+    }
 }
 
 impl Default for GuestRegsA64 {
@@ -142,7 +153,8 @@ mod tests {
 
     #[test]
     fn layout_x64() {
-        assert_eq!(size_of::<GuestRegsX64>(), 18 * 8);
+        assert_eq!(size_of::<GuestRegsX64>(), 18 * 8 + 16 * 16);
+        assert_eq!(offset_of!(GuestRegsX64, xmm), 18 * 8);
         assert_eq!(offset_of!(GuestRegsX64, rax), 0);
         assert_eq!(offset_of!(GuestRegsX64, rsp), 4 * 8);
         assert_eq!(offset_of!(GuestRegsX64, rdi), 7 * 8);
