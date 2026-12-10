@@ -18,8 +18,12 @@ path = "src/main.rs"
 recomp-core.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+iced-x86.workspace = true
 
 [dev-dependencies]
 rand.workspace = true
 syn = { version = "2", default-features = false, features = ["full", "parsing"] }
 disarm64 = "0.2"
+recomp-cfg = { path = "../recomp-cfg" }
+object.workspace = true
+iced-x86.workspace = true

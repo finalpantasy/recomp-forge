@@ -147,3 +147,29 @@ math, vector conversions) with clang for AArch64, lifts them, builds the C as a 
 and diffs each against Unicorn with `recomp-oracle` on 2,000 random inputs (NaN payloads,
 signaling NaNs, infinities, denormals, -0). Clang dir: `RECOMP_CLANG_DIR`, else the first
 PATH directory holding clang; skipped with a note when missing.
+
+## x86-64 frontend (`x64`, integer subset)
+
+Decoded with iced-x86. Register file: `gpr[16]` in encoding order (rax, rcx, rdx, rbx, rsp,
+rbp, rsi, rdi, r8..r15), `rip`, `rflags`, the same layout as the oracle's `GuestRegsX64`
+(C header from `c_backend::runtime_header_x64()`, units from `emit_unit_x64`). Flags are six
+0/1 IR registers packed into rflags bits by the C backend; the dead-write pass drops every flag
+no jcc/setcc/cmovcc/adc/sbb reads (`x64::win64_abi`), and a condition in the same block as a
+cmp/sub/test/logic op compares that op's operands directly. 32-bit writes zero-extend, 8/16-bit
+writes merge (AH..BH included). Undefined flags follow Unicorn/QEMU.
+
+Handled: mov/movzx/movsx/movsxd/lea, add/sub/adc/sbb/and/or/xor/not/neg/inc/dec/cmp/test,
+imul (1/2/3 operands)/mul/div/idiv (#DE and 128-bit dividends branch to `rf_unhandled`),
+shl/sal/shr/sar/rol/ror (imm and cl, x86 count masking and flag rules), bt/bts/btr/btc,
+bsf/bsr/tzcnt/lzcnt/popcnt, bswap, cmovcc/setcc/jcc/jmp/call/ret/push/pop/leave,
+cbw/cwde/cdqe/cwd/cdq/cqo, xchg, nop/endbr64/pause/prefetch, [rep] movs/stos b/w/d/q (DF = 0).
+Not handled: SSE/AVX, atomics (xadd, cmpxchg), shld/shrd, int3/ud2, FS/GS and 32-bit addressing.
+
+Verification: `tests/x64_oracle.rs` (40 C functions, clang `--target=x86_64-w64-mingw32` at -O2
+and -O1, recomp-cfg Program, lifted C rebuilt as a host DLL, 2,000 Unicorn inputs each, rflags
+compared for 16 cases in the -O1 build: 0 mismatches, 0 unhandled) and
+`tests/x64_decoder_xcheck.rs` (1,000,000 random byte sequences; our operand reading of every
+handled instruction equals iced-x86's Intel formatter: 0 disagreements).
+
+`recomp-lift <pe> --program <json> --stats-only --top-unhandled 25` prints coverage without
+writing source.
