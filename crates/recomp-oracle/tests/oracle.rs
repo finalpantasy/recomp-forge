@@ -63,7 +63,7 @@ fn case_toml_roundtrip_and_errors() {
     let bad = case_toml("aarch64", "sysv64", A64_ADD, ARGS_TWO, "");
     assert!(Case::from_toml(&bad, Path::new(".")).is_err());
     let fl = case_toml("aarch64", "aapcs64", A64_ADD, "[[arg]]\nkind = \"float\"\n", "");
-    assert!(Case::from_toml(&fl, Path::new(".")).is_err());
+    assert!(Case::from_toml(&fl, Path::new(".")).is_ok());
 }
 
 #[cfg(feature = "unicorn")]

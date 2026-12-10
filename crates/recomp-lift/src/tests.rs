@@ -340,15 +340,15 @@ fn branches() {
 
 #[test]
 fn unhandled_is_trapped_and_counted() {
-    let w = [0x1e62_2820u32, RET]; // fadd d0, d1, d2: outside the integer subset
+    let w = [0x4e28_4820u32, RET]; // aese v0.16b, v1.16b: crypto is not lifted
     let img = image(&w, &[]);
     let f = simple_function(&img, BASE, BASE + 8, vec![]);
     let l = lift_function(&img, &f);
     assert_eq!(l.unhandled, 1);
     let o = run(&l.func, State { r: [0; NUM_REGS] }, Mem::new(0), 100).unwrap();
-    assert!(matches!(o.trace[0], Event::Unhandled { addr, word: 0x1e62_2820, .. } if addr == BASE));
+    assert!(matches!(o.trace[0], Event::Unhandled { addr, word: 0x4e28_4820, .. } if addr == BASE));
     let c = c_backend::emit_unit(&[l.func]);
-    assert!(c.contains("rf_unhandled(r, m, 0x7100000000ull, 0x1e622820u)"), "{c}");
+    assert!(c.contains("rf_unhandled(r, m, 0x7100000000ull, 0x4e284820u)"), "{c}");
 }
 
 // ------------------------------------------------------------------ fixtures
