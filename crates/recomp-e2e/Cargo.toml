@@ -1,0 +1,18 @@
+[package]
+name = "recomp-e2e"
+description = "End-to-end test of the Switch pipeline: clang AArch64 corpus -> NSO -> ELF -> CFG -> lifted C -> host DLL, checked against Unicorn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+recomp-core.workspace = true
+recomp-nx = { path = "../recomp-nx" }
+recomp-cfg = { path = "../recomp-cfg" }
+recomp-lift = { path = "../recomp-lift" }
+recomp-oracle = { path = "../recomp-oracle" }
