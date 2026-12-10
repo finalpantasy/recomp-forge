@@ -86,12 +86,22 @@ pub enum ArgSpecRaw {
         /// Fixed contents (hex); random when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data: Option<String>,
+        /// `f32` or `f64`: random contents are floats of that width, specials included (NaN,
+        /// infinities, denormals, negative zero).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        floats: Option<String>,
     },
+    /// AArch64 only: passed in v0-v7 (AAPCS64), low 32 (`double = false`) or 64 bits.
+    /// `min < max` mixes values from that range with specials; `bits` fixes the value.
     Float {
         #[serde(default)]
         min: f64,
         #[serde(default)]
         max: f64,
+        #[serde(default)]
+        double: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bits: Option<u64>,
     },
 }
 
@@ -107,6 +117,9 @@ pub struct CompareSpec {
     /// Final pc / rip must equal the sentinel.
     #[serde(default = "yes")]
     pub pc: bool,
+    /// Number of vector registers v0.. compared, all 128 bits (aarch64).
+    #[serde(default)]
+    pub vret: usize,
     /// Names of memory regions to compare.
     #[serde(default)]
     pub regions: Vec<String>,
@@ -119,7 +132,7 @@ fn yes() -> bool {
 }
 impl Default for CompareSpec {
     fn default() -> Self {
-        CompareSpec { ret: 1, callee_saved: true, flags: false, pc: true, regions: vec![] }
+        CompareSpec { ret: 1, callee_saved: true, flags: false, pc: true, vret: 0, regions: vec![] }
     }
 }
 
@@ -161,7 +174,9 @@ impl Region {
 #[derive(Clone, Debug)]
 pub enum ArgSpec {
     Int { min: i64, max: i64 },
-    Buf { size: u64, addr: u64, data: Option<Vec<u8>> },
+    /// `floats`: 0 (bytes), 4 (f32) or 8 (f64) for random contents.
+    Buf { size: u64, addr: u64, data: Option<Vec<u8>>, floats: u8 },
+    Float { double: bool, min: f64, max: f64, bits: Option<u64> },
 }
 
 /// One concrete argument value.
@@ -169,6 +184,8 @@ pub enum ArgSpec {
 pub enum ArgVal {
     Int(i64),
     Buf(Vec<u8>),
+    /// Bit pattern (low 32 bits for single precision).
+    Float(u64),
 }
 pub type Input = Vec<ArgVal>;
 
@@ -320,6 +337,7 @@ impl Case {
         let mut cursors: Vec<(String, u64)> = vec![];
         let mut args = vec![];
         let mut int_args = 0;
+        let mut float_args = 0;
         for a in &file.args {
             match a {
                 ArgSpecRaw::Int { min, max, value } => {
@@ -334,7 +352,13 @@ impl Case {
                     args.push(ArgSpec::Int { min: lo, max: hi });
                     int_args += 1;
                 }
-                ArgSpecRaw::Buf { size, region, addr, data } => {
+                ArgSpecRaw::Buf { size, region, addr, data, floats } => {
+                    let floats = match floats.as_deref() {
+                        None => 0,
+                        Some("f32") => 4,
+                        Some("f64") => 8,
+                        Some(x) => bail!("buf arg: floats = {x:?}; use \"f32\" or \"f64\""),
+                    };
                     let data = data.as_deref().map(hex_decode).transpose()?;
                     if let Some(d) = &data {
                         if d.len() as u64 != *size {
@@ -367,11 +391,15 @@ impl Case {
                     if !regions.iter().any(|r| addr >= r.addr && addr + size <= r.end()) {
                         bail!("buf arg at {addr:#x} is outside every region");
                     }
-                    args.push(ArgSpec::Buf { size: *size, addr, data });
+                    args.push(ArgSpec::Buf { size: *size, addr, data, floats });
                     int_args += 1;
                 }
-                ArgSpecRaw::Float { .. } => {
-                    bail!("float args are not supported: GuestRegs has no vector registers (needs an ABI extension)")
+                ArgSpecRaw::Float { min, max, double, bits } => {
+                    if !matches!(file.arch, Arch::Aarch64) {
+                        bail!("float args are supported for aarch64 cases only");
+                    }
+                    float_args += 1;
+                    args.push(ArgSpec::Float { double: *double, min: *min, max: *max, bits: *bits });
                 }
             }
         }
@@ -380,6 +408,9 @@ impl Case {
             Abi::Sysv64 => 6,
             Abi::Win64 => 4,
         };
+        if float_args > 8 {
+            bail!("{float_args} float args; AAPCS64 passes 8 in v0-v7 (stack args unsupported)");
+        }
         if int_args > max_int {
             bail!("{int_args} integer args; {:?} passes {max_int} in registers (stack args unsupported)", file.abi);
         }
@@ -434,21 +465,25 @@ impl Case {
     /// Initial registers for an input: arguments per ABI, sentinel return.
     /// For x86-64 the sentinel is also written into `img` at the stack slot.
     pub fn build_regs(&self, input: &Input, img: &mut [u8]) -> GuestRegs {
-        let vals: Vec<u64> = self
-            .args
-            .iter()
-            .zip(input)
-            .map(|(s, v)| match (s, v) {
-                (_, ArgVal::Int(i)) => *i as u64,
-                (ArgSpec::Buf { addr, .. }, ArgVal::Buf(_)) => *addr,
-                _ => 0,
-            })
-            .collect();
+        let mut vals: Vec<u64> = vec![];
+        let mut fvals: Vec<(u64, bool)> = vec![];
+        for (s, v) in self.args.iter().zip(input) {
+            match (s, v) {
+                (ArgSpec::Float { double, .. }, ArgVal::Float(b)) => fvals.push((*b, *double)),
+                (_, ArgVal::Int(i)) => vals.push(*i as u64),
+                (ArgSpec::Buf { addr, .. }, ArgVal::Buf(_)) => vals.push(*addr),
+                _ => vals.push(0),
+            }
+        }
         match self.arch {
             Arch::Aarch64 => {
                 let mut r = GuestRegsA64::default();
                 for (i, v) in vals.iter().enumerate() {
                     r.x[i] = *v;
+                }
+                for (i, (b, d)) in fvals.iter().enumerate() {
+                    let n = if *d { 8 } else { 4 };
+                    r.v[i][..n].copy_from_slice(&b.to_le_bytes()[..n]);
                 }
                 r.x[30] = SENTINEL;
                 r.sp = self.stack_top;
@@ -502,7 +537,11 @@ impl Case {
                     region: None,
                     addr: Some(*addr),
                     data: Some(hex_encode(b)),
+                    floats: None,
                 },
+                (ArgSpec::Float { double, .. }, ArgVal::Float(b)) => {
+                    ArgSpecRaw::Float { min: 0.0, max: 0.0, double: *double, bits: Some(*b) }
+                }
                 _ => unreachable!(),
             })
             .collect();

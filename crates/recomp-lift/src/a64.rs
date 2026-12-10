@@ -5,6 +5,9 @@ use crate::ir::*;
 use recomp_core::{Addr, Block as CBlock, Function, Image};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "a64_fp.rs"]
+mod fp;
+
 /// How an instruction leaves the block, if it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Flow {
@@ -200,6 +203,13 @@ fn lift_inner(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
             _ => return None,
         };
         return Some((format!("{name} #{}", bits(w, 8, 4)), n));
+    }
+    // ---- FP/SIMD data processing and SIMD&FP loads/stores (op0 bits 27..26 = 11), exclusives
+    if bits(w, 26, 2) == 3 {
+        return fp::lift_fp(b, w, pc);
+    }
+    if bits(w, 24, 6) == 0x08 {
+        return fp::lift_excl(b, w);
     }
     // ---- PC-relative: ADR / ADRP
     if bits(w, 24, 5) == 0x10 {

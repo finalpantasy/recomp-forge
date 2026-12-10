@@ -8,6 +8,11 @@ pub struct GuestRegsA64 {
     pub sp: u64,
     pub pc: u64,
     pub nzcv: u64,
+    /// SIMD&FP registers v0-v31 (little-endian bytes), FPCR and FPSR. Appended after nzcv so
+    /// the integer offsets never move (same layout as recomp-lift's `recomp_rt.h`).
+    pub v: [[u8; 16]; 32],
+    pub fpcr: u32,
+    pub fpsr: u32,
 }
 
 /// x86-64 guest registers.
@@ -36,7 +41,7 @@ pub struct GuestRegsX64 {
 
 impl Default for GuestRegsA64 {
     fn default() -> Self {
-        GuestRegsA64 { x: [0; 31], sp: 0, pc: 0, nzcv: 0 }
+        GuestRegsA64 { x: [0; 31], sp: 0, pc: 0, nzcv: 0, v: [[0; 16]; 32], fpcr: 0, fpsr: 0 }
     }
 }
 
@@ -125,7 +130,10 @@ mod tests {
 
     #[test]
     fn layout_a64() {
-        assert_eq!(size_of::<GuestRegsA64>(), 34 * 8);
+        assert_eq!(size_of::<GuestRegsA64>(), 34 * 8 + 32 * 16 + 8);
+        assert_eq!(offset_of!(GuestRegsA64, v), 34 * 8);
+        assert_eq!(offset_of!(GuestRegsA64, fpcr), 34 * 8 + 32 * 16);
+        assert_eq!(offset_of!(GuestRegsA64, fpsr), 34 * 8 + 32 * 16 + 4);
         assert_eq!(offset_of!(GuestRegsA64, x), 0);
         assert_eq!(offset_of!(GuestRegsA64, sp), 31 * 8);
         assert_eq!(offset_of!(GuestRegsA64, pc), 32 * 8);
