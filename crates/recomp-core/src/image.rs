@@ -2,6 +2,7 @@
 
 use crate::Addr;
 use anyhow::{bail, Context, Result};
+use object::read::pe::{ImageNtHeaders, ImageThunkData as _, PeFile};
 use object::{Object, ObjectSection, ObjectSymbol, SectionKind};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -143,11 +144,20 @@ impl Image {
             };
             symbols.push(Symbol { name: name.to_string(), addr: Addr(sym.address()), size: sym.size(), kind });
         }
-        for imp in obj.imports().unwrap_or_default() {
-            let lib = String::from_utf8_lossy(imp.library()).into_owned();
-            let name = String::from_utf8_lossy(imp.name()).into_owned();
-            symbols.push(Symbol { name: format!("{lib}!{name}"), addr: Addr(0), size: 0, kind: SymbolKind::Import });
+        let mut have_slots = false;
+        match &obj {
+            object::File::Pe64(f) => pe_symbols::<object::pe::ImageNtHeaders64>(f, &mut symbols, &mut have_slots),
+            object::File::Pe32(f) => pe_symbols::<object::pe::ImageNtHeaders32>(f, &mut symbols, &mut have_slots),
+            _ => {}
         }
+        if !have_slots {
+            for imp in obj.imports().unwrap_or_default() {
+                let lib = String::from_utf8_lossy(imp.library()).into_owned();
+                let name = String::from_utf8_lossy(imp.name()).into_owned();
+                symbols.push(Symbol { name: format!("{lib}!{name}"), addr: Addr(0), size: 0, kind: SymbolKind::Import });
+            }
+        }
+        elf_import_slots(&obj, &mut symbols);
         Ok(Image {
             arch,
             base: Addr(obj.relative_address_base()),
@@ -214,6 +224,132 @@ impl Image {
             entry: base,
             sections: vec![Section { name: ".text".into(), vaddr: base, size, perms: Perms::RX, data: code }],
             symbols: Vec::new(),
+        }
+    }
+}
+
+
+
+/// One PE export. `forwarder` is set (as "DLL.Name" or "DLL.#ordinal") when the export forwards to
+/// another DLL; such an export has no code address of its own (`addr` is 0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeExport {
+    pub name: Option<String>,
+    pub ordinal: u32,
+    pub addr: Addr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwarder: Option<String>,
+}
+
+/// PE export directory (PE specification, ".edata"), forwarders included. Empty for non-PE input.
+pub fn pe_exports(bytes: &[u8]) -> Vec<PeExport> {
+    match object::File::parse(bytes) {
+        Ok(object::File::Pe64(f)) => pe_exports_of::<object::pe::ImageNtHeaders64>(&f),
+        Ok(object::File::Pe32(f)) => pe_exports_of::<object::pe::ImageNtHeaders32>(&f),
+        _ => Vec::new(),
+    }
+}
+
+fn pe_exports_of<'a, Pe: ImageNtHeaders>(f: &PeFile<'a, Pe, &'a [u8]>) -> Vec<PeExport> {
+    use object::read::pe::ExportTarget;
+    let mut out = Vec::new();
+    let base = f.relative_address_base();
+    let Ok(Some(table)) = f.data_directories().export_table(f.data(), &f.section_table()) else { return out };
+    let Ok(list) = table.exports() else { return out };
+    for e in list {
+        let name = e.name.map(|n| String::from_utf8_lossy(n).into_owned());
+        let (addr, forwarder) = match e.target {
+            ExportTarget::Address(rva) => (base + rva as u64, None),
+            ExportTarget::ForwardByName(dll, n) => {
+                (0, Some(format!("{}.{}", String::from_utf8_lossy(dll), String::from_utf8_lossy(n))))
+            }
+            ExportTarget::ForwardByOrdinal(dll, o) => (0, Some(format!("{}.#{o}", String::from_utf8_lossy(dll)))),
+        };
+        out.push(PeExport { name, ordinal: e.ordinal, addr: Addr(addr), forwarder });
+    }
+    out
+}
+
+/// PE import address table entries as (slot address, "dll!name" or "dll!#ordinal"), the DLL name
+/// lowercased. The slot is where the loader writes the resolved pointer; code calls through it.
+pub fn pe_import_slots(bytes: &[u8]) -> Vec<(Addr, String)> {
+    match object::File::parse(bytes) {
+        Ok(object::File::Pe64(f)) => pe_slots_of::<object::pe::ImageNtHeaders64>(&f),
+        Ok(object::File::Pe32(f)) => pe_slots_of::<object::pe::ImageNtHeaders32>(&f),
+        _ => Vec::new(),
+    }
+}
+
+fn pe_slots_of<'a, Pe: ImageNtHeaders>(f: &PeFile<'a, Pe, &'a [u8]>) -> Vec<(Addr, String)> {
+    use object::LittleEndian as LE;
+    let mut out = Vec::new();
+    let base = f.relative_address_base();
+    let psz = std::mem::size_of::<Pe::ImageThunkData>() as u64;
+    let Ok(Some(table)) = f.data_directories().import_table(f.data(), &f.section_table()) else { return out };
+    let Ok(mut descs) = table.descriptors() else { return out };
+    while let Ok(Some(d)) = descs.next() {
+        let lib = table.name(d.name.get(LE)).map(|n| String::from_utf8_lossy(n).to_lowercase()).unwrap_or_default();
+        let first = d.first_thunk.get(LE);
+        let orig = match d.original_first_thunk.get(LE) {
+            0 => first,
+            o => o,
+        };
+        let Ok(mut thunks) = table.thunks(orig) else { continue };
+        let mut i = 0u64;
+        while let Ok(Some(th)) = thunks.next::<Pe>() {
+            let name = if th.is_ordinal() {
+                format!("{lib}!#{}", th.ordinal())
+            } else {
+                match table.hint_name(th.address()) {
+                    Ok((_, n)) => format!("{lib}!{}", String::from_utf8_lossy(n)),
+                    Err(_) => format!("{lib}!?"),
+                }
+            };
+            out.push((Addr(base + first as u64 + i * psz), name));
+            i += 1;
+        }
+    }
+    out
+}
+
+fn pe_symbols<'a, Pe: ImageNtHeaders>(f: &PeFile<'a, Pe, &'a [u8]>, symbols: &mut Vec<Symbol>, have_slots: &mut bool) {
+    for (addr, name) in pe_slots_of::<Pe>(f) {
+        *have_slots = true;
+        symbols.push(Symbol { name, addr, size: 0, kind: SymbolKind::Import });
+    }
+    for e in pe_exports_of::<Pe>(f) {
+        if e.forwarder.is_some() || e.addr.0 == 0 {
+            continue;
+        }
+        let name = e.name.unwrap_or_else(|| format!("ordinal_{}", e.ordinal));
+        if !symbols.iter().any(|s| s.addr == e.addr && s.name == name) {
+            symbols.push(Symbol { name, addr: e.addr, size: 0, kind: SymbolKind::Function });
+        }
+    }
+}
+
+/// ELF dynamic imports: the GOT slot (JUMP_SLOT / GLOB_DAT / ABS relocation target) of each
+/// undefined dynamic symbol. Fills the address of the "!name" import already listed, else adds one.
+fn elf_import_slots(obj: &object::File, symbols: &mut Vec<Symbol>) {
+    use object::read::RelocationTarget;
+    if !matches!(obj, object::File::Elf32(_) | object::File::Elf64(_)) {
+        return;
+    }
+    let Some(relocs) = obj.dynamic_relocations() else { return };
+    for (off, r) in relocs {
+        let RelocationTarget::Symbol(idx) = r.target() else { continue };
+        let Some(sym) = obj.dynamic_symbols().find(|s| s.index() == idx) else { continue };
+        if !sym.is_undefined() {
+            continue;
+        }
+        let Ok(n) = sym.name() else { continue };
+        if n.is_empty() || off == 0 {
+            continue;
+        }
+        let name = format!("!{n}");
+        match symbols.iter_mut().find(|s| s.kind == SymbolKind::Import && s.addr.0 == 0 && s.name == name) {
+            Some(s) => s.addr = Addr(off),
+            None => symbols.push(Symbol { name, addr: Addr(off), size: 0, kind: SymbolKind::Import }),
         }
     }
 }

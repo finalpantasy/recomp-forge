@@ -1149,15 +1149,18 @@ fn lift_ldst(b: &mut Lb, w: u32, pc: u64) -> Option<(String, Flow)> {
         return Some((format!("{m} {}, [x{rn}]", vname(bytes, rt)), n));
     }
     // LD1/ST1 (multiple structures), no offset or post-index
-    // Disabled: disarm64 (the decoder cross-check) reports LD4/ST4 for a share of these words,
-    // opcode 0111 included, so the cross-check cannot vouch for this decoder yet.
-    let multi = false && (w & 0xbfbf_0000 == 0x0c00_0000 || w & 0xbfa0_0000 == 0x0c80_0000);
+    // Arm ARM (DDI 0487) C4.1.69 "Advanced SIMD load/store multiple structures" (and the
+    // post-indexed table): opcode bits 15:12 select 0111 LD1/ST1 x1, 1010 x2, 0110 x3, 0010 x4;
+    // 0000 (LD4/ST4), 0100 (LD3/ST3) and 1000 (LD2/ST2) interleave and are left out.
+    // All element sizes move the same bytes for LD1/ST1, so size is not needed.
+    let multi = w & 0xbfbf_0000 == 0x0c00_0000 || w & 0xbfa0_0000 == 0x0c80_0000;
     if multi {
         let l = bits(w, 22, 1) == 1;
         let nregs = match bits(w, 12, 4) {
             7 => 1,
-            // opcodes 1010, 0110 and 0010 (LD1/ST1 with two, three and four registers) are left out:
-            // disarm64 decodes them as LD4/ST4, so the decoder cross-check cannot vouch for them yet.
+            10 => 2,
+            6 => 3,
+            2 => 4,
             _ => return None,
         };
         let bytes = if q { 16 } else { 8 };

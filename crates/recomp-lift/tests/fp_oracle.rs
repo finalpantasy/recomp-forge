@@ -88,6 +88,9 @@ fn cases() -> Vec<(&'static str, String, usize, usize)> {
             0,
             0,
         ),
+        ("ld1x4_copy", buf(64, "") + &buf(64, ""), 0, 0),
+        ("ld1x2x3_xor", buf(48, "") + &buf(64, "") + &buf(64, ""), 0, 0),
+        ("ld1x4_loop", buf(64, "") + &buf(256, ""), 0, 0),
         ("vec_shuffle", buf(16, "") + &buf(32, "f32"), 0, 0),
         ("hsum", buf(16, "f32"), 0, 1),
         (
@@ -357,5 +360,27 @@ void vec_cvt(int *out, float *fout, const float *a, const int *b) {
     x = __builtin_convertvector(y, v4);
     __builtin_memcpy(out, &r, 16);
     __builtin_memcpy(fout, &x, 16);
+}
+#include <arm_neon.h>
+void ld1x4_copy(unsigned char *out, const unsigned char *in) {
+    uint8x16x4_t v = vld1q_u8_x4(in);
+    vst1q_u8_x4(out, v);
+}
+void ld1x2x3_xor(unsigned char *out, const unsigned char *a, const unsigned char *b) {
+    uint8x16x2_t x = vld1q_u8_x2(a);
+    uint8x16x2_t y = vld1q_u8_x2(b);
+    uint8x16x3_t r = vld1q_u8_x3(a + 32);
+    r.val[0] = veorq_u8(r.val[0], x.val[0]);
+    r.val[1] = veorq_u8(r.val[1], y.val[1]);
+    r.val[2] = vaddq_u8(r.val[2], veorq_u8(x.val[1], y.val[0]));
+    vst1q_u8_x3(out, r);
+}
+void ld1x4_loop(unsigned char *out, const unsigned char *in) {
+    uint8x16x4_t acc = vld1q_u8_x4(in);
+    for (int i = 1; i < 4; i++) {
+        uint8x16x4_t v = vld1q_u8_x4(in + 64 * i);
+        for (int k = 0; k < 4; k++) acc.val[k] = vaddq_u8(acc.val[k], v.val[k]);
+    }
+    vst1q_u8_x4(out, acc);
 }
 "#;

@@ -246,3 +246,5 @@ ldarb
 ldarh
 stlrb
 stlrh
+ld1
+st1
