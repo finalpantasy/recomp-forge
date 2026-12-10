@@ -81,6 +81,12 @@ fn clobber(st: &mut State, target: u64) {
         st.r[r] = mix(target.wrapping_add(r as u64));
     }
     st.r[REG_NZCV as usize] = mix(target) & 0xf000_0000;
+    let defs = crate::passes::AbiConfig::default().call_defs;
+    for r in REG_V0 as usize..NUM_REGS {
+        if defs >> r & 1 == 1 {
+            st.r[r] = mix(target ^ (r as u64) << 40);
+        }
+    }
 }
 
 pub fn run(f: &Func, mut st: State, mut mem: Mem, max_steps: u64) -> Result<Outcome, String> {
@@ -128,6 +134,9 @@ pub fn run(f: &Func, mut st: State, mut mem: Mem, max_steps: u64) -> Result<Outc
                     };
                     trace.push(Event::Call { target: tg, args: args(&st), sp: st.get(REG_SP), lr: st.get(30) });
                     clobber(&mut st, tg);
+                }
+                Op::Fp { dst, op, ty, a, b, c } => {
+                    t[*dst as usize] = eval_fp(*op, *ty, v(&t, *a), v(&t, *b), v(&t, *c))
                 }
                 Op::Unhandled { addr, word } => trace.push(Event::Unhandled { addr: *addr, word: *word, regs: st.r }),
             }

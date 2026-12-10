@@ -49,8 +49,7 @@ unresolved indirect jumps call `rf_dispatch`, and unknown instructions call `rf_
 | Loads/stores | LDR/STR B/H/W/X, LDRS B/H/W (unsigned offset, unscaled LDUR/STUR, pre/post-index, register offset with extend, unprivileged LDTR/STTR as plain accesses), LDR literal (W, X, SW), LDP/STP/LDPSW/LDNP/STNP (all index modes), PRFM/PRFUM (no-ops) |
 | System | NOP and all HINT space (PAC hints treated as no-ops), CLREX, DSB, DMB, ISB, SB (no integer-state effect) |
 
-Not handled yet (become `rf_unhandled`): floating point and SIMD, atomics and exclusives
-(LDXR/STXR/LDADD/CAS...), acquire/release loads and stores, SVC/BRK, system registers
+Not handled yet (become `rf_unhandled`): the FP/SIMD forms not listed below, atomics (LDADD/CAS...), SVC/BRK, system registers
 (MRS/MSR), CRC32, CSDB-style speculation barriers beyond SB.
 
 ## Verification (`cargo test --release -p recomp-lift`)
@@ -102,3 +101,49 @@ AX, EAX zero-extension) become explicit masks in the frontend so the passes stay
 R12-R15, XMM6-15). The test pattern carries over directly: decoder unit tests, pass-equivalence
 fixtures on random states, a clang `--target=x86_64-pc-windows-msvc -O2` corpus checked
 against Rust references, and an `iced-x86` vs. second-decoder cross-check.
+
+## FP/SIMD (C backend; the Rust backend lags)
+
+ABI: `GuestRegsA64` gains `uint8_t v[32][16]; uint32_t fpcr; uint32_t fpsr;` after `nzcv`, so
+the integer offsets do not move. In the IR, `v<n>` is two 64-bit registers (`vreg(n, false)`
+low half, `vreg(n, true)` high half) plus `REG_FPCR`/`REG_FPSR`; `RegSet` is `u128`.
+Why halves instead of a 128-bit value type: every existing pass, the interpreter and both
+backends stay on `u64` temps, liveness tracks each half (scalar writes zero the high half,
+which DCE can then drop), and every lane op the game needs splits cleanly at 64 bits
+(`FTy::S2` runs an f32 op on both lanes of a half; `4S` is two `S2` ops, `2D` two `D` ops).
+Shuffles (DUP/INS/EXT/LD1 lanes) are integer shift/mask/multiply ops on the halves.
+
+| Group | Instructions |
+|---|---|
+| Scalar FP | FADD FSUB FMUL FDIV FNMUL FMAX FMIN FMAXNM FMINNM, FMADD FMSUB FNMADD FNMSUB, FABS FNEG FSQRT FMOV (reg, imm, to/from W/X, X<->V.D[1]), FCVT S<->D, FCMP/FCMPE (reg, #0), FCCMP/FCCMPE, FCSEL, FCVTZS/FCVTZU, SCVTF/UCVTF (GPR and SIMD scalar), FRECPE FRSQRTE FRECPS FRSQRTS (scalar), FADDP scalar, FMUL/FMLA/FMLS by element (scalar) |
+| Vector FP (2S, 4S, 2D) | FADD FSUB FMUL FDIV FMAX FMIN FMAXNM FMINNM FMLA FMLS FADDP FRECPS FRSQRTS, FMUL/FMLA/FMLS by element, FABS FNEG FSQRT FRECPE FRSQRTE FCVTZS FCVTZU SCVTF UCVTF |
+| Vector integer | AND BIC ORR ORN EOR BSL BIT BIF, ADD SUB (all arrangements), MOVI MVNI ORR/BIC (imm) FMOV (vector imm), DUP (element, general, scalar), INS (general, element), UMOV SMOV, EXT |
+| SIMD&FP loads/stores | LDR/STR B/H/S/D/Q (unsigned offset, unscaled, pre/post-index, register offset), LDR literal S/D/Q, LDP/STP/LDNP/STNP S/D/Q, LD1R, LD1/ST1 single lane |
+| Exclusives | LDXR LDAXR STXR STLXR, LDAR STLR (B/H/W/X): single-thread model, a store exclusive always succeeds (status 0); DMB/DSB/ISB stay no-ops |
+
+Semantics (`src/fp.rs` is the reference; `recomp_rt.h` carries the same rules in C):
+* FPCR is modeled as 0: round to nearest even, no flush-to-zero, no default-NaN mode (the
+  reset value, and what Unicorn runs). Other FPCR modes are not honored yet; FPSR exception
+  flags are not tracked (the oracle does not compare FPSR).
+* NaNs follow FPProcessNaNs: the first signaling NaN operand (quieted) wins, else the first
+  quiet NaN; invalid operations on non-NaN inputs give the Arm default NaN `0x7fc00000` /
+  `0x7ff8000000000000` (x86 would give a negative one). FPMulAdd: a quiet-NaN addend with
+  0 x inf gives the default NaN. FMSUB/FNMADD/FMLS/FRECPS/FRSQRTS negate before NaN
+  processing, as the pseudocode does. FMIN/FMAX order -0 below +0.
+* Fused multiply-add is a single-rounding `fma` (host FMA3 instruction via a
+  `target("fma")` helper, so x86-64 hosts need FMA3). FRSQRTS rounds `(3 - a*b)/2` once for
+  f32 (exact in f64); for f64 it rounds the FMA and halves, which differs only when the
+  result is subnormal or `3 - a*b` overflows.
+* FCVTZS/FCVTZU truncate and saturate (NaN gives 0); FRECPE/FRSQRTE use the Arm ARM
+  RecipEstimate/RecipSqrtEstimate algorithms (8-bit estimates, FEAT_RPRES not modeled).
+* LD1/ST1 (multiple structures) is decoded but switched off: disarm64 (the decoder
+  cross-check) reports LD4/ST4 for about a quarter of those random words, and that needs a
+  look at the Arm ARM table before the form is trusted. Use LDR Q until then.
+
+Proof: `tests/fp_oracle.rs` compiles 30 float/vector functions (dot product, 4x4
+matrix-vector, lerp, three clamps, eight int<->float conversions, FCVT both ways, rsqrt and
+reciprocal Newton steps in f32 and f64, vector arithmetic, shuffles, horizontal sum, 2D
+math, vector conversions) with clang for AArch64, lifts them, builds the C as a host DLL
+and diffs each against Unicorn with `recomp-oracle` on 2,000 random inputs (NaN payloads,
+signaling NaNs, infinities, denormals, -0). Clang dir: `RECOMP_CLANG_DIR`, else
+`A:/dev/toolchains/llvm-mingw/bin`; skipped with a note when missing.

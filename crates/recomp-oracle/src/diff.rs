@@ -78,6 +78,12 @@ fn reg_names_and_vals(case: &Case, r: &GuestRegs) -> Vec<(String, u64)> {
             if c.flags {
                 out.push(("nzcv".into(), r.nzcv & 0xF000_0000));
             }
+            for i in 0..c.vret.min(32) {
+                let lo = u64::from_le_bytes(r.v[i][..8].try_into().unwrap());
+                let hi = u64::from_le_bytes(r.v[i][8..].try_into().unwrap());
+                out.push((format!("v{i}.lo"), lo));
+                out.push((format!("v{i}.hi"), hi));
+            }
             if c.pc {
                 out.push(("pc".into(), r.pc));
             }
@@ -183,6 +189,19 @@ pub fn gen_input(case: &Case, rng: &mut StdRng) -> Input {
                     ArgVal::Int(rng.gen_range(*min..=*max))
                 }
             }
+            ArgSpec::Float { double, min, max, bits } => ArgVal::Float(match bits {
+                Some(b) => *b,
+                None => gen_float(rng, *double, *min, *max),
+            }),
+            ArgSpec::Buf { size, data: None, floats: f @ (4 | 8), .. } => {
+                let mut b = vec![0u8; *size as usize];
+                for c in b.chunks_mut(*f as usize) {
+                    let v = gen_float(rng, *f == 8, 0.0, 0.0);
+                    let n = c.len();
+                    c.copy_from_slice(&v.to_le_bytes()[..n]);
+                }
+                ArgVal::Buf(b)
+            }
             ArgSpec::Buf { size, data, .. } => match data {
                 Some(d) => ArgVal::Buf(d.clone()),
                 None => {
@@ -199,12 +218,35 @@ pub fn gen_input(case: &Case, rng: &mut StdRng) -> Input {
         .collect()
 }
 
+/// A float bit pattern: specials (signed zeros, infinities, quiet and signaling NaNs with
+/// random payloads, denormals, extremes) mixed with ordinary values; `min < max` adds values
+/// from that range.
+pub fn gen_float(rng: &mut StdRng, double: bool, min: f64, max: f64) -> u64 {
+    let (sign, exp_all, qbit, fbits) =
+        if double { (1u64 << 63, 0x7ffu64 << 52, 1u64 << 51, 52) } else { (1u64 << 31, 0xffu64 << 23, 1u64 << 22, 23) };
+    let fmask = (1u64 << fbits) - 1;
+    let s = if rng.gen_range(0..2) == 0 { 0 } else { sign };
+    let enc = |x: f64| if double { x.to_bits() } else { (x as f32).to_bits() as u64 };
+    match rng.gen_range(0..10) {
+        0 => s,
+        1 => s | exp_all,
+        2 => s | exp_all | qbit | (rng.gen::<u64>() & fmask & !qbit) * rng.gen_range(0..2),
+        3 => s | exp_all | ((rng.gen::<u64>() & fmask & !qbit) | 1),
+        4 => s | (rng.gen::<u64>() & fmask).max(1),
+        5 => rng.gen::<u64>() & if double { u64::MAX } else { 0xffff_ffff },
+        6 => s | enc([1.0, 0.5, 2.0, 1.5, 3.0, f64::MAX, f64::MIN_POSITIVE][rng.gen_range(0..7)]) & !sign,
+        _ if min < max => enc(rng.gen_range(min..max)),
+        _ => enc(rng.gen_range(-1000.0..1000.0)),
+    }
+}
+
 pub fn input_to_string(case: &Case, input: &Input) -> String {
     let _ = case;
     input
         .iter()
         .map(|v| match v {
             ArgVal::Int(i) => format!("{i} ({:#x})", *i as u64),
+            ArgVal::Float(b) => format!("float {b:#x}"),
             ArgVal::Buf(b) => format!("buf[{}]={}", b.len(), crate::case::hex_encode(&b[..b.len().min(32)]) + if b.len() > 32 { "..." } else { "" }),
         })
         .collect::<Vec<_>>()

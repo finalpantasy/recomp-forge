@@ -5,7 +5,8 @@ use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-pub const RUNTIME_HEADER: &str = r#"/* recomp_rt.h: runtime ABI for code emitted by recomp-lift (generated, do not edit). */
+pub const RUNTIME_HEADER: &str = concat!(
+    r#"/* recomp_rt.h: runtime ABI for code emitted by recomp-lift (generated, do not edit). */
 #ifndef RECOMP_RT_H
 #define RECOMP_RT_H
 #include <stdint.h>
@@ -16,7 +17,9 @@ pub const RUNTIME_HEADER: &str = r#"/* recomp_rt.h: runtime ABI for code emitted
 #endif
 
 /* nzcv holds the flags in bits 31..28, as in PSTATE. */
-typedef struct { uint64_t x[31]; uint64_t sp; uint64_t pc; uint64_t nzcv; } GuestRegsA64;
+/* v[n] is the 128-bit SIMD&FP register (little-endian bytes); fpcr/fpsr as in the Arm ARM.
+   The vector state is appended after nzcv so the integer offsets never move. */
+typedef struct { uint64_t x[31]; uint64_t sp; uint64_t pc; uint64_t nzcv; uint8_t v[32][16]; uint32_t fpcr; uint32_t fpsr; } GuestRegsA64;
 typedef GuestRegsA64 GuestRegs;
 /* host address = base + (guest - guest_base) */
 typedef struct { uint8_t *base; uint64_t guest_base; uint64_t size; } GuestMem;
@@ -131,8 +134,10 @@ static inline uint64_t rf_cond(uint64_t nzcv, int cond) {
     if ((cond & 1) && cond != 15) r = !r;
     return (uint64_t)r;
 }
-#endif
-"#;
+"#,
+    include_str!("rt_fp.h"),
+    "#endif\n"
+);
 
 pub fn val(v: Val) -> String {
     match v {
@@ -146,6 +151,8 @@ fn reg(r: u8) -> String {
     match r {
         REG_SP => "r->sp".into(),
         REG_NZCV => "r->nzcv".into(),
+        REG_FPCR => "r->fpcr".into(),
+        REG_FPSR => "r->fpsr".into(),
         n => format!("r->x[{n}]"),
     }
 }
@@ -259,6 +266,21 @@ fn call_stmt(target: u64, lifted: &BTreeMap<u64, String>) -> String {
 fn op_line(op: &Op, lifted: &BTreeMap<u64, String>) -> String {
     let d = |t: &Temp| format!("uint64_t t{t} = ");
     match op {
+        Op::ReadReg { dst, reg: r } if (REG_V0..REG_FPCR).contains(r) => format!("{}rf_vget(r, {});", d(dst), r - REG_V0),
+        Op::WriteReg { reg: r, v } if (REG_V0..REG_FPCR).contains(r) => format!("rf_vset(r, {}, {});", r - REG_V0, val(*v)),
+        Op::Fp { dst, op, ty, a, b, c } => format!(
+            "{}rf_fpop_{}({}, {}, {}, {});",
+            d(dst),
+            match ty {
+                FTy::S => "s",
+                FTy::D => "d",
+                FTy::S2 => "s2",
+            },
+            op.code(),
+            val(*a),
+            val(*b),
+            val(*c)
+        ),
         Op::ReadReg { dst, reg: r } => format!("{}{};", d(dst), reg(*r)),
         Op::WriteReg { reg: r, v } => format!("{} = {};", reg(*r), val(*v)),
         Op::Bin { dst, op, w, a, b } => format!("{}{};", d(dst), bin(*op, *w, &val(*a), &val(*b))),

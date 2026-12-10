@@ -4,13 +4,28 @@
 use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-pub type RegSet = u64;
+pub type RegSet = u128;
 pub const NZCV_BIT: RegSet = 1 << REG_NZCV;
-pub const ALL_REGS: RegSet = (1u64 << NUM_REGS) - 1;
+pub const ALL_REGS: RegSet = (1u128 << NUM_REGS) - 1;
 
 pub fn regs(r: impl IntoIterator<Item = u8>) -> RegSet {
-    r.into_iter().fold(0, |s, x| s | 1u64 << x)
+    r.into_iter().fold(0, |s, x| s | 1u128 << x)
 }
+
+/// Vector registers `v<n>`: the low halves, plus the high halves when `hi`.
+pub fn vregs(r: std::ops::RangeInclusive<u32>, hi: bool) -> RegSet {
+    r.fold(0, |s, n| s | 1u128 << vreg(n, false) | if hi { 1u128 << vreg(n, true) } else { 0 })
+}
+/// High halves of v8-v15 (clobbered by calls: AAPCS64 saves only the low 64 bits).
+pub const VHI_8_15: RegSet = {
+    let mut s = 0u128;
+    let mut n = 8;
+    while n <= 15 {
+        s |= 1u128 << (REG_V0 as u32 + 2 * n + 1);
+        n += 1;
+    }
+    s
+};
 
 /// Which registers calls and returns read and clobber. The default is AAPCS64.
 #[derive(Clone, Copy, Debug)]
@@ -26,9 +41,11 @@ pub struct AbiConfig {
 impl Default for AbiConfig {
     fn default() -> Self {
         AbiConfig {
-            call_uses: regs(0..=8) | regs([REG_SP, 30]),
-            call_defs: regs(0..=17) | NZCV_BIT,
-            ret_uses: regs(0..=7) | regs(18..=30) | regs([REG_SP]),
+            // v0-v7 carry FP/SIMD arguments and results; v8-v15 low halves are callee-saved,
+            // everything else in the vector file is caller-saved. FPCR is preserved.
+            call_uses: regs(0..=8) | regs([REG_SP, 30]) | vregs(0..=7, true) | regs([REG_FPCR]),
+            call_defs: regs(0..=17) | NZCV_BIT | vregs(0..=7, true) | vregs(16..=31, true) | VHI_8_15 | regs([REG_FPSR]),
+            ret_uses: regs(0..=7) | regs(18..=30) | regs([REG_SP]) | vregs(0..=7, true) | vregs(8..=15, false) | regs([REG_FPCR]),
         }
     }
 }
@@ -77,8 +94,8 @@ pub fn liveness(f: &Func, abi: &AbiConfig) -> BTreeMap<BlockId, RegSet> {
 
 fn step_back(live: RegSet, op: &Op, abi: &AbiConfig) -> RegSet {
     match op {
-        Op::ReadReg { reg, .. } => live | 1u64 << *reg,
-        Op::WriteReg { reg, .. } => live & !(1u64 << *reg),
+        Op::ReadReg { reg, .. } => live | 1u128 << *reg,
+        Op::WriteReg { reg, .. } => live & !(1u128 << *reg),
         Op::SetFlags { .. } => live & !NZCV_BIT,
         Op::ReadFlag { .. } => live | NZCV_BIT,
         Op::Call { .. } => (live & !abi.call_defs) | abi.call_uses,
@@ -97,7 +114,7 @@ pub fn dead_writes(f: &mut Func, abi: &AbiConfig, regs_too: bool) -> (usize, usi
         let mut keep = vec![true; b.insts.len()];
         for (k, i) in b.insts.iter().enumerate().rev() {
             match &i.op {
-                Op::WriteReg { reg, .. } if regs_too && live & (1u64 << *reg) == 0 => {
+                Op::WriteReg { reg, .. } if regs_too && live & (1u128 << *reg) == 0 => {
                     keep[k] = false;
                     nw += 1;
                     continue;

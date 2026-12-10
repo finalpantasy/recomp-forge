@@ -8,6 +8,7 @@
 //! can decide where (and whether) the flags are ever materialized. An x86-64 frontend maps its
 //! own flag-producing instructions onto the same pair (adding kinds as needed).
 
+pub use crate::fp::{eval_fp, FTy, FpOp};
 use std::collections::BTreeMap;
 
 pub type Temp = u32;
@@ -15,7 +16,17 @@ pub type BlockId = u32;
 
 pub const REG_SP: u8 = 31;
 pub const REG_NZCV: u8 = 32;
-pub const NUM_REGS: usize = 33;
+/// SIMD&FP register `v<n>` is two 64-bit IR registers: low half `REG_V0 + 2n`, high half
+/// `REG_V0 + 2n + 1` (see [`vreg`]).
+pub const REG_V0: u8 = 33;
+pub const REG_FPCR: u8 = 97;
+pub const REG_FPSR: u8 = 98;
+pub const NUM_REGS: usize = 99;
+
+/// IR register of the low (`hi == false`) or high half of `v<n>`.
+pub fn vreg(n: u32, hi: bool) -> u8 {
+    REG_V0 + 2 * n as u8 + hi as u8
+}
 
 /// An operand: a temporary or a 64-bit constant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -165,6 +176,8 @@ pub enum Op {
     Call { target: CallTarget },
     /// Unknown instruction: runtime trap that may read and write any state.
     Unhandled { addr: u64, word: u32 },
+    /// Floating-point operation on bit patterns (see [`FpOp`], [`FTy`] and [`eval_fp`]).
+    Fp { dst: Temp, op: FpOp, ty: FTy, a: Val, b: Val, c: Val },
 }
 
 impl Op {
@@ -178,7 +191,8 @@ impl Op {
             | Op::Select { dst, .. }
             | Op::Load { dst, .. }
             | Op::ReadFlag { dst, .. }
-            | Op::FlagOf { dst, .. } => Some(dst),
+            | Op::FlagOf { dst, .. }
+            | Op::Fp { dst, .. } => Some(dst),
             _ => None,
         }
     }
@@ -195,6 +209,7 @@ impl Op {
             Op::Bin { a, b, .. } | Op::Cmp { a, b, .. } => vec![a, b],
             Op::Un { a, .. } | Op::Ext { a, .. } => vec![a],
             Op::Select { c, a, b, .. } => vec![c, a, b],
+            Op::Fp { a, b, c, .. } => vec![a, b, c],
             Op::Load { addr, .. } => vec![addr],
             Op::Store { addr, v, .. } => vec![addr, v],
             Op::SetFlags { a, b, res, .. } | Op::FlagOf { a, b, res, .. } => vec![a, b, res],

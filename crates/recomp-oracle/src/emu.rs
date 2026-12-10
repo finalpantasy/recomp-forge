@@ -106,6 +106,11 @@ mod uc {
                     }
                     e(self.uc.reg_write(A::SP, r.sp), "reg_write sp")?;
                     e(self.uc.reg_write(A::NZCV, r.nzcv & 0xF000_0000), "reg_write nzcv")?;
+                    for i in 0..32 {
+                        e(self.uc.reg_write_long(A::Q0 as i32 + i as i32, &r.v[i]), "reg_write q")?;
+                    }
+                    e(self.uc.reg_write(A::FPCR, r.fpcr as u64), "reg_write fpcr")?;
+                    e(self.uc.reg_write(A::FPSR, r.fpsr as u64), "reg_write fpsr")?;
                 }
                 GuestRegs::X64(r) => {
                     let arr: [u64; 16] = [
@@ -134,6 +139,12 @@ mod uc {
                     }
                     r.sp = e(self.uc.reg_read(A::SP), "reg_read sp")?;
                     r.nzcv = e(self.uc.reg_read(A::NZCV), "reg_read nzcv")? & 0xF000_0000;
+                    for i in 0..32 {
+                        let q = e(self.uc.reg_read_long(A::Q0 as i32 + i as i32), "reg_read q")?;
+                        r.v[i].copy_from_slice(&q[..16]);
+                    }
+                    r.fpcr = e(self.uc.reg_read(A::FPCR), "reg_read fpcr")? as u32;
+                    r.fpsr = e(self.uc.reg_read(A::FPSR), "reg_read fpsr")? as u32;
                     r.pc = pc;
                 }
                 GuestRegs::X64(r) => {

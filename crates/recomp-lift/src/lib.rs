@@ -8,12 +8,15 @@
 pub mod a64;
 pub mod c_backend;
 pub mod interp;
+pub mod fp;
 pub mod ir;
 pub mod passes;
 pub mod rust_backend;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_fp;
 
 use anyhow::{bail, Result};
 use recomp_core::{Arch, Image, Program};
