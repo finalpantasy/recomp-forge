@@ -48,9 +48,15 @@ pub(crate) struct Hist<'a> {
     pub prev: &'a HashMap<u64, u64>,
     /// First jump or taken-branch predecessor, used when a block has no fall-through one.
     pub jprev: &'a HashMap<u64, u64>,
+    /// Prefer the jump predecessor at joins (the second path tried when the first fails).
+    pub jump_first: bool,
 }
 
 impl<'a> Hist<'a> {
+    /// The same history, taking the other predecessor at joins.
+    pub fn alt(self) -> Self {
+        Hist { jump_first: !self.jump_first, ..self }
+    }
     /// Instructions before `from`, nearest first: the fall-through predecessor, else the first
     /// jump that reached the block. Stops at calls.
     pub fn back(self, from: u64) -> impl Iterator<Item = (u64, &'a Node)> + 'a {
@@ -60,7 +66,11 @@ impl<'a> Hist<'a> {
                 return None;
             }
             left -= 1;
-            let p = *self.prev.get(&cur).or_else(|| self.jprev.get(&cur))?;
+            let p = if self.jump_first {
+                *self.jprev.get(&cur).or_else(|| self.prev.get(&cur))?
+            } else {
+                *self.prev.get(&cur).or_else(|| self.jprev.get(&cur))?
+            };
             let n = self.nodes.get(&p)?;
             if matches!(n.flow, Flow::Call(_) | Flow::IndCall(_)) {
                 return None;
@@ -225,6 +235,8 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
     // A path ran into bytes that do not decode: the function is not fully known.
     let mut incomplete = false;
 
+    let mut pending_ind: Vec<(u64, Node)> = Vec::new();
+    loop {
     while let Some(start) = stack.pop() {
         let mut pc = start;
         loop {
@@ -246,7 +258,7 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
             let (mut term, mut ft) = (true, false);
             let cref = match node.raw {
                 Raw::X86(i) => x86::code_ref(&i, img.arch.bitness()),
-                Raw::A64(w) => a64::code_ref(Hist { nodes: &nodes, prev: &prev, jprev: &jprev }, pc, w),
+                Raw::A64(w) => a64::code_ref(Hist { nodes: &nodes, prev: &prev, jprev: &jprev, jump_first: false }, pc, w),
             };
             if let Some(t) = cref.filter(|&t| ctx.can_decode(t)) {
                 code_refs.push(t);
@@ -337,7 +349,7 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
                     } else if ctx.man.tailcalls.contains(&pc) {
                         Ind::Tail
                     } else {
-                        let r = resolve(img, Hist { nodes: &nodes, prev: &prev, jprev: &jprev }, pc, &node);
+                        let r = resolve(img, Hist { nodes: &nodes, prev: &prev, jprev: &jprev, jump_first: false }, pc, &node);
                         validate(ctx, entry, ranges, r)
                     };
                     match ind {
@@ -360,7 +372,12 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
                             });
                         }
                         Ind::Tail => ev.push(ed(TailCall, None)),
-                        Ind::Unknown => ev.push(ed(IndirectJump, None)),
+                        Ind::Unknown => {
+                            ev.push(ed(IndirectJump, None));
+                            if !ctx.man.jumptables.contains_key(&pc) {
+                                pending_ind.push((pc, node));
+                            }
+                        }
                     }
                 }
                 Flow::Stop => {}
@@ -374,6 +391,39 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
             }
             prev.insert(next, pc);
             pc = next;
+        }
+    }
+
+        // Indirect jumps resolved before every path into them was decoded: try again with the
+        // whole function known; a new table adds blocks, so repeat until nothing changes.
+        let mut again = false;
+        for (pc, node) in std::mem::take(&mut pending_ind) {
+            let r = resolve(img, Hist { nodes: &nodes, prev: &prev, jprev: &jprev, jump_first: false }, pc, &node);
+            match validate(ctx, entry, ranges, r) {
+                Ind::Table { table, targets } => {
+                    let (mut ev, mut seen) = (Vec::new(), HashSet::new());
+                    for &t in &targets {
+                        if seen.insert(t) {
+                            ev.push(ed(EdgeKind::JumpTable, Some(t)));
+                            refs.push(t);
+                            jprev.entry(t).or_insert(pc);
+                            leaders.insert(t);
+                            stack.push(t);
+                        }
+                    }
+                    term_edges.insert(pc, ev);
+                    tables.push(recomp_core::JumpTable {
+                        jump: Addr(pc),
+                        table: table.map(Addr),
+                        targets: targets.into_iter().map(Addr).collect(),
+                    });
+                    again = true;
+                }
+                _ => pending_ind.push((pc, node)),
+            }
+        }
+        if !again {
+            break;
         }
     }
 
@@ -483,7 +533,13 @@ fn prologue(img: &Image, a: u64) -> bool {
         Arch::Aarch64 => img.read_u32(Addr(a)).is_some_and(|w| {
             w & 0xffc0_7fff == 0xa980_7bfd || w & 0xff80_03ff == 0xd100_03ff || w == 0xd503_233f
         }),
-        Arch::X86_64 => PRO64.iter().any(|p| img.bytes_at(Addr(a)).starts_with(p)),
+        // MSVC and clang pad between functions with int3 up to a 16-byte boundary: the first
+        // non-int3 byte after such padding starts a function (only uncovered code is scanned).
+        Arch::X86_64 => {
+            PRO64.iter().any(|p| img.bytes_at(Addr(a)).starts_with(p))
+                || (a & 15 == 0
+                    && img.read(Addr(a.wrapping_sub(2)), 3).is_some_and(|b| b[0] == 0xcc && b[1] == 0xcc && b[2] != 0xcc))
+        }
         Arch::X86 => PRO32.iter().any(|p| img.bytes_at(Addr(a)).starts_with(p)),
     }
 }

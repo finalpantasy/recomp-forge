@@ -129,6 +129,7 @@ fn is_imm(k: OpKind) -> bool {
 fn bound(f: &mut InstructionInfoFactory, h: Hist, from: u64, idx: Register, bits: u32) -> Option<Bound> {
     // `jcc`: the first conditional branch above the use, and whether this path is its taken side.
     let (mut cur, mut jcc, mut byte_tab, mut came) = (idx, None, None, from);
+    let mut pending: Option<(Register, u64)> = None;
     for (pos, n) in h.back(from) {
         let c = std::mem::replace(&mut came, pos);
         let Raw::X86(i) = n.raw else { return None };
@@ -139,12 +140,15 @@ fn bound(f: &mut InstructionInfoFactory, h: Hist, from: u64, idx: Register, bits
             }
             continue;
         }
-        if i.mnemonic() == Mnemonic::Cmp
-            && i.op0_kind() == OpKind::Register
-            && i.op0_register().full_register() == cur
-            && is_imm(i.op1_kind())
-        {
-            let n = i.immediate(1);
+        // The compare that sets the flags of `jcc` may test a register copied into the index
+        // further up (`cmp ecx,N; jbe L; ... L: mov eax,ecx`): keep it until the copy shows up.
+        let flag_cmp = i.mnemonic() == Mnemonic::Cmp && i.op0_kind() == OpKind::Register && is_imm(i.op1_kind());
+        if flag_cmp && jcc.is_some() && pending.is_none() && i.op0_register().full_register() != cur {
+            pending = Some((i.op0_register().full_register(), i.immediate(1)));
+            continue;
+        }
+        if flag_cmp && i.op0_register().full_register() == cur {
+            let n = pending.map_or(i.immediate(1), |p| p.1);
             let count = match jcc? {
                 (Mnemonic::Ja, false) | (Mnemonic::Jbe, true) => n.checked_add(1)?,
                 (Mnemonic::Jae, false) | (Mnemonic::Jb, true) => n,
@@ -181,7 +185,18 @@ fn bound(f: &mut InstructionInfoFactory, h: Hist, from: u64, idx: Register, bits
                         return None;
                     }
                 }
-                Mnemonic::Mov | Mnemonic::Movsxd | Mnemonic::Movzx if op1_reg => cur = i.op1_register().full_register(),
+                Mnemonic::Mov | Mnemonic::Movsxd | Mnemonic::Movzx if op1_reg => {
+                    cur = i.op1_register().full_register();
+                    if let Some((r, n)) = pending.filter(|p| p.0 == cur) {
+                        let count = match jcc? {
+                            (Mnemonic::Ja, false) | (Mnemonic::Jbe, true) => n.checked_add(1)?,
+                            (Mnemonic::Jae, false) | (Mnemonic::Jb, true) => n,
+                            _ => return None,
+                        };
+                        let _ = r;
+                        return (count > 0 && count <= MAX_CASES).then_some(Bound { count, byte_tab });
+                    }
+                }
                 // Sign-extends eax into rax: the same register.
                 Mnemonic::Cdqe => {}
                 // `and idx, 2^k-1` bounds the index without a compare.
@@ -200,7 +215,7 @@ fn bound(f: &mut InstructionInfoFactory, h: Hist, from: u64, idx: Register, bits
 fn abs_table(img: &Image, f: &mut InstructionInfoFactory, h: Hist, from: u64, idx: Register, table: u64) -> Ind {
     let bits = img.arch.bitness();
     let ps = img.arch.pointer_size() as u64;
-    let Some(b) = bound(f, h, from, idx, bits) else { return Ind::Unknown };
+    let Some(b) = bound(f, h, from, idx, bits).or_else(|| bound(f, h.alt(), from, idx, bits)) else { return Ind::Unknown };
     match table_targets(img, &b, |k| img.read_ptr(Addr(table.wrapping_add(k * ps))).map(|a| a.0)) {
         Some(targets) => Ind::Table { table: Some(table), targets },
         None => Ind::Unknown,
@@ -218,9 +233,16 @@ fn rel_table(img: &Image, f: &mut InstructionInfoFactory, h: Hist, add_pos: u64,
         return None;
     }
     let signed = l.mnemonic() == Mnemonic::Movsxd;
-    let bv = reg_value(f, h, lpos, b, bits)?;
+    // MSVC x64 loads __ImageBase into the base register once, often far above the switch:
+    // `[base+idx*4+rva]; add r, base` only makes sense with base = image base.
+    let bv = match reg_value(f, h, lpos, b, bits) {
+        Some(v) => v,
+        None if img.arch == recomp_core::Arch::X86_64 && l.memory_displacement64() != 0 => img.base.0,
+        None => return None,
+    };
     let table = mask(bv.wrapping_add(l.memory_displacement64()), bits);
-    let bd = bound(f, h, lpos, l.memory_index().full_register(), bits)?;
+    let ix = l.memory_index().full_register();
+    let bd = bound(f, h, lpos, ix, bits).or_else(|| bound(f, h.alt(), lpos, ix, bits))?;
     let targets = table_targets(img, &bd, |k| {
         let e = img.read_u32(Addr(table.wrapping_add(4 * k)))?;
         let off = if signed { e as i32 as i64 as u64 } else { e as u64 };

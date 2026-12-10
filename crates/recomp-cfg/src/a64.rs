@@ -305,7 +305,7 @@ fn resolve_inner(img: &Image, h: Hist, pc: u64, w: u32) -> Option<Ind> {
             return None;
         }
         let tv = value(h, wpos, l.rn, 0)?;
-        let b = bound(h, wpos, l.rm)?;
+        let b = bound(h, wpos, l.rm).or_else(|| bound(h.alt(), wpos, l.rm))?;
         let step = if l.scaled { 8 } else { 1 };
         let targets = table_targets(img, &b, |i| img.read_u64(Addr(tv.wrapping_add(i * step))))?;
         return Some(Ind::Table { table: Some(tv), targets });
@@ -321,7 +321,7 @@ fn resolve_inner(img: &Image, h: Hist, pc: u64, w: u32) -> Option<Ind> {
     }
     let bv = value(h, wpos, a.rn, 0)?;
     let tv = value(h, lpos, l.rn, 0)?;
-    let b = bound(h, lpos, l.rm)?;
+    let b = bound(h, lpos, l.rm).or_else(|| bound(h.alt(), lpos, l.rm))?;
     let step_shift = if l.scaled { l.size_log2 } else { 0 };
     let targets = table_targets(img, &b, |i| {
         let e = read_sized(img, tv.wrapping_add(i << step_shift), l.size_log2, l.signed)?;
