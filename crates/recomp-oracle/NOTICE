@@ -1,0 +1,4 @@
+recomp-oracle borrows no source code from other projects.
+It links the Unicorn emulator (GPL-2.0-only, https://www.unicorn-engine.org) through the
+`unicorn-engine` crate when the default `unicorn` feature is on; build with
+`--no-default-features` for a binary without it.

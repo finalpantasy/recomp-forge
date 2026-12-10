@@ -1,0 +1,25 @@
+[package]
+name = "recomp-lift"
+description = "Static lifter core for recomp-forge: guest machine code to an arch-neutral IR, optimization passes, C and Rust source"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "recomp-lift"
+path = "src/main.rs"
+
+[dependencies]
+recomp-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+syn = { version = "2", default-features = false, features = ["full", "parsing"] }
+disarm64 = "0.2"

@@ -1,0 +1,25 @@
+[package]
+name = "recomp-oracle"
+description = "Differential oracle: Unicorn reference vs recompiled candidate, with input shrinking"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["unicorn"]
+unicorn = ["dep:unicorn-engine"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+clap.workspace = true
+object.workspace = true
+rand.workspace = true
+toml = "0.8"
+libloading = "0.8"
+unicorn-engine = { version = "2", optional = true }

@@ -1,0 +1,4 @@
+recomp-cfg contains no code copied from other projects.
+
+Dev-dependency (tests only): disarm64 (MIT OR Apache-2.0), used as an independent AArch64
+decoder to cross-check the branch classifier.

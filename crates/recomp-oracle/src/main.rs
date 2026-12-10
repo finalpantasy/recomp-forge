@@ -1,0 +1,129 @@
+use anyhow::{bail, Context, Result};
+use clap::{Parser, Subcommand};
+use recomp_oracle::case::Case;
+use recomp_oracle::dll::DllCandidate;
+use recomp_oracle::emu::Candidate;
+use recomp_oracle::{fixtures, run_diff, Oracle, Report};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "recomp-oracle", about = "Differential oracle: Unicorn vs a recompiled function")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run a case against a candidate in a native library.
+    Run {
+        case: PathBuf,
+        #[arg(long)]
+        candidate: PathBuf,
+        #[arg(long)]
+        symbol: String,
+        #[arg(long, default_value_t = 10000)]
+        iters: u64,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Write the report as JSON to this file.
+        #[arg(long, short = 'o')]
+        out: Option<PathBuf>,
+        /// Print the report as JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run built-in fixtures (correct candidates must pass, wrong ones must be caught).
+    SelfTest {
+        #[arg(long, default_value_t = 2000)]
+        iters: u64,
+    },
+}
+
+fn reference<'a>(case: &'a Case) -> Result<Box<dyn recomp_oracle::Reference + 'a>> {
+    #[cfg(feature = "unicorn")]
+    {
+        let u = recomp_oracle::emu::UnicornRef::new(case).map_err(anyhow::Error::msg)?;
+        Ok(Box::new(u))
+    }
+    #[cfg(not(feature = "unicorn"))]
+    {
+        let _ = case;
+        bail!("built without the `unicorn` feature: no emulator backend")
+    }
+}
+
+fn print_report(r: &Report) {
+    eprintln!("{} inputs run, {} skipped (reference error), seed {}", r.iterations, r.skipped, r.seed);
+    match (&r.first_failure, &r.minimal) {
+        (Some(f), Some(m)) => {
+            eprintln!("MISMATCH on input: {}\n{}", f.input, f.mismatch);
+            eprintln!("shrunk to: {}\n{}", m.input, m.mismatch);
+            if let Some(t) = &r.minimal_case_toml {
+                eprintln!("minimal case (re-run with this file):\n{t}");
+            }
+        }
+        _ => eprintln!("all inputs matched"),
+    }
+}
+
+fn self_test(iters: u64) -> Result<()> {
+    use fixtures::*;
+    let regs_data = "\"data\"";
+    let cases: Vec<(&str, String, Box<dyn Candidate>, Box<dyn Candidate>)> = vec![
+        ("aarch64 add", case_toml("aarch64", "aapcs64", A64_ADD, ARGS_TWO, regs_data), Box::new(add_candidate(None)), Box::new(add_candidate(Some(100)))),
+        ("aarch64 max", case_toml("aarch64", "aapcs64", A64_MAX, ARGS_TWO, regs_data), Box::new(max_candidate(None)), Box::new(max_candidate(Some(100)))),
+        ("aarch64 sum", case_toml("aarch64", "aapcs64", A64_SUM, ARGS_BUF, regs_data), Box::new(sum_candidate(None)), Box::new(sum_candidate(Some(10)))),
+        ("x86_64 add", case_toml("x86_64", "sysv64", X64_ADD, ARGS_TWO, regs_data), Box::new(add_candidate(None)), Box::new(add_candidate(Some(100)))),
+        ("x86_64 max", case_toml("x86_64", "sysv64", X64_MAX, ARGS_TWO, regs_data), Box::new(max_candidate(None)), Box::new(max_candidate(Some(100)))),
+        ("x86_64 sum", case_toml("x86_64", "sysv64", X64_SUM, ARGS_BUF, regs_data), Box::new(sum_candidate(None)), Box::new(sum_candidate(Some(10)))),
+    ];
+    let mut bad = 0;
+    for (name, toml, mut good, mut wrong) in cases {
+        let case = Case::from_toml(&toml, std::path::Path::new("."))?;
+        let mut o = Oracle::new(&case, reference(&case)?);
+        let g = run_diff(&mut o, good.as_mut(), iters, 7);
+        let w = run_diff(&mut o, wrong.as_mut(), iters, 7);
+        let ok = g.first_failure.is_none() && w.minimal.is_some();
+        eprintln!(
+            "{:<12} correct: {} ({} inputs)  wrong: {} -> {}",
+            name,
+            if g.first_failure.is_none() { "pass" } else { "FAIL" },
+            g.iterations,
+            if w.minimal.is_some() { "caught" } else { "MISSED" },
+            w.minimal.as_ref().map(|m| m.input.clone()).unwrap_or_default()
+        );
+        if !ok {
+            bad += 1;
+        }
+    }
+    if bad > 0 {
+        bail!("{bad} self-test case(s) failed");
+    }
+    eprintln!("self-test ok");
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().cmd {
+        Cmd::SelfTest { iters } => self_test(iters),
+        Cmd::Run { case, candidate, symbol, iters, seed, out, json } => {
+            let case = Case::from_path(&case)?;
+            let mut cand = DllCandidate::load(&candidate, &symbol)?;
+            let mut o = Oracle::new(&case, reference(&case)?);
+            let r = run_diff(&mut o, &mut cand, iters, seed);
+            print_report(&r);
+            let js = serde_json::to_string_pretty(&r)?;
+            if let Some(p) = out {
+                std::fs::write(&p, &js).with_context(|| format!("writing {}", p.display()))?;
+            }
+            if json {
+                println!("{js}");
+            }
+            if r.first_failure.is_some() {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+    }
+}
