@@ -6,9 +6,9 @@ the original machine code (feature `unicorn`).
 
 ## License note
 
-The crate source is MIT/Apache-2.0. The optional `unicorn` feature links Unicorn Engine, which is
-GPL-2.0. A binary built with `--features unicorn` therefore falls under GPL-2.0 when distributed;
-a build without the feature does not link Unicorn and stays MIT/Apache-2.0. See `NOTICE`.
+The crate source is MIT/Apache-2.0. The `unicorn` feature (on by default) links Unicorn Engine, which is
+GPL-2.0. A binary built with that feature therefore falls under GPL-2.0 when distributed;
+a build with `--no-default-features` does not link Unicorn and stays MIT/Apache-2.0. See `NOTICE`.
 
 Windows build notes for the Unicorn feature are in `BUILDING.md`.
 
