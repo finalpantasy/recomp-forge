@@ -3,6 +3,7 @@ use anyhow::{bail, Context, Result};
 use object::pe::{ImageNtHeaders32, ImageNtHeaders64};
 use object::read::pe::{ImageNtHeaders, ImageThunkData, PeFile};
 use object::{LittleEndian, FileKind, Object, ObjectSymbol, RelocationTarget};
+use crate::sigs::Ty;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -214,4 +215,94 @@ fn strip_ret(head: &str) -> &str {
         }
     }
     &head[cut..]
+}
+
+fn split_top(s: &str) -> Vec<&str> {
+    let (mut depth, mut start, mut out) = (0i32, 0usize, Vec::new());
+    for (i, c) in s.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(s[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = s[start..].trim();
+    if !last.is_empty() {
+        out.push(last);
+    }
+    out
+}
+
+fn param_kind(p: &str) -> Ty {
+    let p = p.trim();
+    if p == "char const*" {
+        return Ty::Cstr;
+    }
+    if p.contains('*') || p.contains('&') {
+        return Ty::Ptr;
+    }
+    let p = p.trim_start_matches("const ").trim_end_matches(" const").trim();
+    match p {
+        "bool" => Ty::Bool,
+        "char" | "signed char" => Ty::I8,
+        "unsigned char" => Ty::U8,
+        "short" => Ty::I16,
+        "unsigned short" | "wchar_t" | "char16_t" => Ty::U16,
+        "int" => Ty::I32,
+        "unsigned int" | "char32_t" => Ty::U32,
+        "long" | "long long" => Ty::I64,
+        "unsigned long" | "unsigned long long" => Ty::U64,
+        "float" => Ty::F32,
+        "double" => Ty::F64,
+        _ => Ty::U64,
+    }
+}
+
+/// Argument kinds read from a demangled Itanium signature. `None` when there is no
+/// parameter list or it is variadic. Constructors, destructors and `const` members get a
+/// leading pointer for `this`; other member functions cannot be told from free functions.
+pub fn arg_kinds(demangled: &str) -> Option<Vec<Ty>> {
+    let d = demangled.lines().next()?;
+    let mut depth = 0i32;
+    let mut open = None;
+    for (i, c) in d.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            '(' if depth == 0 => {
+                open = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let open = open?;
+    let close = d.rfind(')')?;
+    if close < open {
+        return None;
+    }
+    let params = &d[open + 1..close];
+    let tail = &d[close + 1..];
+    let mut out = Vec::new();
+    let head = strip_ret(&d[..open]);
+    let parts: Vec<&str> = head.rsplit("::").collect();
+    let base = parts.first().copied().unwrap_or("");
+    let class = parts.get(1).copied().unwrap_or("");
+    let class_plain = class.split('<').next().unwrap_or("");
+    if base.starts_with('~') || (!class_plain.is_empty() && base.split('<').next() == Some(class_plain)) || tail.contains("const") {
+        out.push(Ty::Ptr);
+    }
+    if params.trim() != "void" {
+        for p in split_top(params) {
+            if p == "..." {
+                return None;
+            }
+            out.push(param_kind(p));
+        }
+    }
+    Some(out)
 }

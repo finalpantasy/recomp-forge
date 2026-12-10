@@ -137,6 +137,7 @@ fn emit_stub(out: &mut String, abi: Abi, imp: &Import, sig: Option<&Sig>, s: &St
             (sg.args.clone(), sg.ret, pop)
         }
         None => match (abi, imp.arg_bytes) {
+            (Abi::Aarch64, _) => (imp.demangled.as_deref().and_then(crate::imports::arg_kinds).unwrap_or_default(), None, 0),
             (Abi::X86, Some(n)) => (vec![Ty::U32; (n / 4) as usize], None, n),
             _ => (vec![], None, 0),
         },

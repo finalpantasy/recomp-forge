@@ -244,3 +244,16 @@ fn template_return_type_is_not_a_namespace() {
     let (ns, base) = recomp_hle::imports::split_demangled("void nn::hid::Foo<int>(int)");
     assert_eq!((ns.as_str(), base.as_str()), ("nn::hid", "Foo<int>"));
 }
+
+#[test]
+fn arg_kinds_from_demangled() {
+    use recomp_hle::imports::arg_kinds;
+    use recomp_hle::sigs::Ty::*;
+    assert_eq!(arg_kinds("nn::fs::MountRom(char const*, void*, unsigned long)").unwrap(), vec![Cstr, Ptr, U64]);
+    assert_eq!(arg_kinds("nn::hid::Poll(float, bool)").unwrap(), vec![F32, Bool]);
+    assert_eq!(arg_kinds("nn::os::Foo::~Foo()").unwrap(), vec![Ptr]);
+    assert_eq!(arg_kinds("nn::os::Foo::Get(int) const").unwrap(), vec![Ptr, I32]);
+    assert_eq!(arg_kinds("nn::os::Init(void)").unwrap(), vec![]);
+    assert!(arg_kinds("printf(char const*, ...)").is_none());
+    assert!(arg_kinds("_start").is_none());
+}
