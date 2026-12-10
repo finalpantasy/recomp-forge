@@ -254,6 +254,8 @@ impl Side {
                 let mut hi_h = DefaultHasher::new();
                 let mut mn_h = DefaultHasher::new();
                 let mut touches_data = false;
+                // memory through a register other than the stack: random inputs only fault
+                let mut mem_arg = false;
                 let mut calls = false;
                 let (mut bmin, mut bmax) = (u64::MAX, 0u64);
                 let mut ins = Instruction::default();
@@ -296,6 +298,7 @@ impl Side {
                                         (t - f.entry.0).hash(&mut hi_h);
                                     }
                                 }
+                                OpKind::MemorySegSI | OpKind::MemorySegESI | OpKind::MemorySegRSI | OpKind::MemorySegDI | OpKind::MemorySegEDI | OpKind::MemorySegRDI | OpKind::MemoryESDI | OpKind::MemoryESEDI | OpKind::MemoryESRDI => mem_arg = true,
                                 OpKind::Memory => {
                                     (ins.memory_base() as u32, ins.memory_index() as u32, ins.memory_index_scale())
                                         .hash(&mut hi_h);
@@ -308,6 +311,9 @@ impl Side {
                                         }
                                     } else {
                                         ins.memory_displacement64().hash(&mut hi_h);
+                                        if ins.mnemonic() != iced_x86::Mnemonic::Lea && !matches!(ins.memory_base(), Register::RSP | Register::RBP) {
+                                            mem_arg = true;
+                                        }
                                     }
                                 }
                                 k if is_imm(k) => {
@@ -346,7 +352,7 @@ impl Side {
                                 if first_insn && ins.flow_control() == FlowControl::IndirectBranch {
                                     x.thunk_import = Some(n.clone());
                                 }
-                            } else if img.is_exec(recomp_core::Addr(a)) {
+                            } else if by_entry.contains_key(&a) {
                                 if let Some(&i) = by_entry.get(&a) {
                                     callees.push(i);
                                 }
@@ -376,7 +382,7 @@ impl Side {
                 x.insn_hash = hi_h.finish();
                 x.mnem_hash = mn_h.finish();
                 let contiguous = bmax > bmin && bmax - bmin == x.size;
-                x.pure_leaf = !calls && !touches_data && contiguous && f.jump_tables.is_empty() && x.size >= 4;
+                x.pure_leaf = !mem_arg && !calls && !touches_data && contiguous && f.jump_tables.is_empty() && x.size >= 4;
                 if x.pure_leaf {
                     x.range = Some((bmin, bmax));
                 }

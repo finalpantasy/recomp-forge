@@ -1,6 +1,6 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use recomp_match::{pair, MatchMap, Mode, PairOptions, SideOptions};
+use recomp_match::{pair, MatchMap, Mode, PairOptions, Side, SideOptions};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -39,6 +39,17 @@ enum Cmd {
         sigs: Option<String>,
         #[arg(short, long)]
         o: PathBuf,
+    },
+    /// Spot-check random named matches: shared strings and agreeing callees.
+    Verify {
+        a: PathBuf,
+        b: PathBuf,
+        #[arg(short, long)]
+        map: PathBuf,
+        #[arg(long, default_value_t = 10)]
+        n: usize,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
     },
     /// Summarize a map.
     Stats { map: PathBuf },
@@ -96,6 +107,30 @@ fn main() -> Result<()> {
             m.timings.insert("total".into(), t.elapsed().as_secs_f64());
             std::fs::write(&o, serde_json::to_vec_pretty(&m)?)?;
             stats(&m);
+        }
+        Cmd::Verify { a, b, map, n, seed } => {
+            use rand::{seq::SliceRandom, SeedableRng};
+            let m = load(&map)?;
+            let (sa, sb) = rayon::join(|| Side::load(&a, &SideOptions::default()), || Side::load(&b, &SideOptions::default()));
+            let (sa, sb) = (sa?, sb?);
+            let a2b: std::collections::HashMap<u64, u64> = m.matches.iter().map(|r| (r.a_addr.0, r.b_addr.0)).collect();
+            let mut named: Vec<_> = m.matches.iter().filter(|r| r.name.is_some()).collect();
+            named.shuffle(&mut rand::rngs::StdRng::seed_from_u64(seed));
+            for r in named.into_iter().take(n) {
+                let (Some(&i), Some(&j)) = (sa.by_entry.get(&r.a_addr.0), sb.by_entry.get(&r.b_addr.0)) else { continue };
+                let (fa, fb) = (&sa.funcs[i], &sb.funcs[j]);
+                let strs = |f: &recomp_match::side::Func| f.tokens.iter().filter(|t| t.starts_with("s:")).cloned().collect::<std::collections::BTreeSet<_>>();
+                let (ta, tb) = (strs(fa), strs(fb));
+                let shared = ta.intersection(&tb).count();
+                let cb: std::collections::HashSet<u64> = fb.callees.iter().map(|&c| sb.funcs[c].entry).collect();
+                let mapped: Vec<u64> = fa.callees.iter().filter_map(|&c| a2b.get(&sa.funcs[c].entry).copied()).collect();
+                let agree = mapped.iter().filter(|x| cb.contains(x)).count();
+                println!(
+                    "{} kind={} strings a/b/shared {}/{}/{} callees a/b {}/{} mapped {} agree {} sizes {}/{}",
+                    r.name.as_deref().unwrap_or(""), r.kind, ta.len(), tb.len(), shared,
+                    fa.callees.len(), fb.callees.len(), mapped.len(), agree, fa.size, fb.size
+                );
+            }
         }
         Cmd::Stats { map } => stats(&load(&map)?),
         Cmd::Explain { addr, map } => {
