@@ -1,0 +1,27 @@
+[package]
+name = "recomp-nx"
+description = "Load Nintendo Switch NSO/NRO/PFS0/HFS0/NCA files and convert them to AArch64 ELF"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "recomp_nx"
+
+[[bin]]
+name = "recomp-nx"
+path = "src/main.rs"
+
+[dependencies]
+recomp-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+object.workspace = true
+rand.workspace = true
+lz4_flex = "0.11"
+sha2 = "0.10"
+aes = "0.8"
