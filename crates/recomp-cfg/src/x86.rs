@@ -156,9 +156,19 @@ fn bound(f: &mut InstructionInfoFactory, h: Hist, from: u64, idx: Register, bits
                     let (base, index) = (i.memory_base(), i.memory_index());
                     let disp = mask(i.memory_displacement64(), bits);
                     if index != Register::None && i.memory_index_scale() == 1 {
-                        let bv = if base == Register::None { 0 } else { reg_value(f, h, pos, base.full_register(), bits)? };
-                        byte_tab = Some(mask(bv.wrapping_add(disp), bits));
-                        cur = index.full_register();
+                        // [const + idx]: with scale 1 either register may hold the constant.
+                        let (b, x) = (base.full_register(), index.full_register());
+                        if base == Register::None {
+                            byte_tab = Some(disp);
+                            cur = x;
+                        } else if let Some(bv) = reg_value(f, h, pos, b, bits) {
+                            byte_tab = Some(mask(bv.wrapping_add(disp), bits));
+                            cur = x;
+                        } else {
+                            let xv = reg_value(f, h, pos, x, bits)?;
+                            byte_tab = Some(mask(xv.wrapping_add(disp), bits));
+                            cur = b;
+                        }
                     } else if index == Register::None && base != Register::None && !i.is_ip_rel_memory_operand() {
                         byte_tab = Some(disp);
                         cur = base.full_register();

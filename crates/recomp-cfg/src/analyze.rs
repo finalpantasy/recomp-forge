@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 /// Largest switch accepted from code analysis.
 pub(crate) const MAX_CASES: u64 = 4096;
-const MAX_ROUNDS: usize = 64;
+/// Safety stop only: entries and no-return sets only grow, so the rounds end on their own.
+const MAX_ROUNDS: usize = 100_000;
 
 /// What an instruction does to control flow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,20 +199,31 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
     let mut new_entries = Vec::new();
     let ranges = ctx.ranges.get(&entry);
     let mut stack = vec![entry];
+    // A path ran into bytes that do not decode: the function is not fully known.
+    let mut incomplete = false;
 
     while let Some(start) = stack.pop() {
         let mut pc = start;
         loop {
-            if nodes.contains_key(&pc) || !ctx.can_decode(pc) {
+            if nodes.contains_key(&pc) {
                 break;
             }
-            let Some(node) = decode(img, pc) else { break };
+            if !ctx.can_decode(pc) {
+                incomplete = true;
+                break;
+            }
+            let Some(node) = decode(img, pc) else {
+                incomplete = true;
+                break;
+            };
             let next = pc.wrapping_add(node.len as u64);
+            // Running into the next function's entry leaves this function.
+            let next_is_entry = next != entry && ctx.entries.contains(&next);
             let mut ev: Vec<Edge> = Vec::new();
             let (mut term, mut ft) = (true, false);
             match node.flow {
                 Flow::Next => {
-                    if next != entry && ctx.entries.contains(&next) {
+                    if next_is_entry {
                         ev.push(ed(TailCall, Some(next)));
                     } else {
                         term = false;
@@ -243,9 +255,13 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
                         leaders.insert(t);
                         stack.push(t);
                     }
-                    ev.push(ed(CondFallthrough, Some(next)));
-                    leaders.insert(next);
-                    ft = true;
+                    if next_is_entry {
+                        ev.push(ed(TailCall, Some(next)));
+                    } else {
+                        ev.push(ed(CondFallthrough, Some(next)));
+                        leaders.insert(next);
+                        ft = true;
+                    }
                 }
                 Flow::Call(t) => {
                     refs.push(t);
@@ -254,6 +270,9 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
                     }
                     if ctx.noreturn.contains(&t) {
                         ev.push(ed(NoReturnCall, Some(t)));
+                    } else if next_is_entry {
+                        ev.push(ed(Call, Some(t)));
+                        ev.push(ed(TailCall, Some(next)));
                     } else {
                         ev.push(ed(Call, Some(t)));
                         ev.push(ed(Fallthrough, Some(next)));
@@ -264,6 +283,9 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
                 Flow::IndCall(slot) => {
                     if slot.is_some_and(|s| ctx.noreturn.contains(&s)) {
                         ev.push(ed(NoReturnCall, None));
+                    } else if next_is_entry {
+                        ev.push(ed(IndirectCall, None));
+                        ev.push(ed(TailCall, Some(next)));
                     } else {
                         ev.push(ed(IndirectCall, None));
                         ev.push(ed(Fallthrough, Some(next)));
@@ -343,7 +365,8 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
 
     // Internal edges must land on a decoded instruction.
     let mut bad_targets = 0;
-    let (mut has_exit, mut tail_targets) = (false, Vec::new());
+    // An incomplete function is never inferred no-return (that would cut its callers short).
+    let (mut has_exit, mut tail_targets) = (incomplete, Vec::new());
     for b in &mut blocks {
         b.edges.retain(|e| {
             let internal = matches!(e.kind, Fallthrough | Jump | CondTaken | CondFallthrough | JumpTable);
@@ -472,13 +495,12 @@ pub fn analyze(img: &Image, man: &Manifest, opts: &Options) -> (Program, Stats) 
         let ctx = Ctx { img, man, entries: &entries, noreturn: &noreturn, ranges: &seeds.ranges };
         let outs: Vec<(u64, FnOut)> = dirty.par_iter().map(|&e| (e, analyze_fn(&ctx, e))).collect();
         st.analyses += outs.len();
-        results.extend(outs);
-
-        let mut new_e: BTreeSet<u64> = results
-            .values()
-            .flat_map(|o| o.new_entries.iter().copied())
+        let mut new_e: BTreeSet<u64> = outs
+            .iter()
+            .flat_map(|(_, o)| o.new_entries.iter().copied())
             .filter(|e| !entries.contains(e))
             .collect();
+        results.extend(outs);
         let old_nr = noreturn.clone();
         loop {
             let grow: Vec<u64> = results

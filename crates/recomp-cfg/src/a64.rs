@@ -157,8 +157,18 @@ fn writes(w: u32, r: u32) -> bool {
     }
     if (w >> 25) & 0b101 == 0b100 {
         // loads and stores
-        if (w >> 27) & 0b111 == 0b101 {
-            return bits(w, 22, 1) == 1 && (w & 31 == r || bits(w, 10, 5) == r);
+        let rn = bits(w, 5, 5);
+        if bits(w, 27, 3) == 0b011 && bits(w, 24, 1) == 0 {
+            // load literal: opc is bits 31:30; V=1 loads a SIMD register
+            return bits(w, 26, 1) == 0 && w & 31 == r;
+        }
+        if bits(w, 27, 3) == 0b101 {
+            // pair: bit 23 set = pre/post-index (base register written back)
+            return (bits(w, 23, 1) == 1 && rn == r) || (bits(w, 22, 1) == 1 && (w & 31 == r || bits(w, 10, 5) == r));
+        }
+        if bits(w, 27, 3) == 0b111 && bits(w, 24, 1) == 0 && bits(w, 21, 1) == 0 && bits(w, 10, 1) == 1 && rn == r {
+            // single register, pre/post-index: base register written back
+            return true;
         }
         return bits(w, 22, 2) != 0 && w & 31 == r;
     }
@@ -270,6 +280,9 @@ fn resolve_inner(img: &Image, h: Hist, pc: u64, w: u32) -> Option<Ind> {
     }
     let (lpos, lw) = find_writer(h, wpos, a.rm)?;
     let l = ldr_reg(lw)?;
+    if l.rt != a.rm {
+        return None;
+    }
     let bv = value(h, wpos, a.rn, 0)?;
     let tv = value(h, lpos, l.rn, 0)?;
     let b = bound(h, lpos, l.rm)?;

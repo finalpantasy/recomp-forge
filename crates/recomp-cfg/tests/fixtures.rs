@@ -483,3 +483,72 @@ fn large_synthetic_x64() {
     assert_eq!(st.blocks, N * 6);
     assert_eq!(st.unresolved_indirect, 0);
 }
+
+// ---------------------------------------------------------------- straight line, gap scan, JSON
+
+#[test]
+fn x64_straight_line_and_gap_scan() {
+    const B: u64 = 0x1000;
+    let mut c = vec![0xccu8; 0x19];
+    put(&mut c, 0x00, &[0xb8, 1, 0, 0, 0]); // mov eax, 1
+    put(&mut c, 0x05, &[0x83, 0xc0, 0x02]); // add eax, 2
+    put(&mut c, 0x08, &[0xc3]); // ret
+    // unreferenced function @10 (found only by --scan-gaps)
+    put(&mut c, 0x10, &[0x48, 0x83, 0xec, 0x28]); // sub rsp, 0x28
+    put(&mut c, 0x14, &[0x48, 0x83, 0xc4, 0x28]); // add rsp, 0x28
+    put(&mut c, 0x18, &[0xc3]); // ret
+    let img = Image::from_raw(Arch::X86_64, Addr(B), c);
+    let (p, _) = analyze(&img, &Manifest::default(), &Options::default());
+    assert_eq!(p.functions.len(), 1);
+    assert_eq!(func(&p, B).blocks, vec![blk(B, 0x00, 0x09, &[(Return, None)])]);
+    assert!(!func(&p, B).no_return);
+    let (p, _) = analyze(&img, &Manifest::default(), &Options { scan_gaps: true });
+    assert_eq!(p.functions.len(), 2);
+    assert_eq!(func(&p, B + 0x10).blocks, vec![blk(B, 0x10, 0x19, &[(Return, None)])]);
+}
+
+#[test]
+fn a64_straight_line() {
+    let mut c = Vec::new();
+    for w in [
+        0x5280_0020u32, // mov w0, #1
+        0x1100_0800,    // add w0, w0, #2
+        0xd65f_03c0,    // ret
+    ] {
+        c.extend(w.to_le_bytes());
+    }
+    let (p, _) = analyze(&Image::from_raw(Arch::Aarch64, Addr(A), c), &Manifest::default(), &Options::default());
+    assert_eq!(p.functions.len(), 1);
+    assert_eq!(func(&p, A).blocks, vec![blk(A, 0x00, 0x0c, &[(Return, None)])]);
+}
+
+/// A call that runs straight into the next function's entry does not swallow that function.
+#[test]
+fn x64_call_then_next_function() {
+    const B: u64 = 0x1000;
+    let mut c = vec![0xccu8; 0x12];
+    put(&mut c, 0x00, &call(0x00, 0x10)); // call f2
+    put(&mut c, 0x05, &[0x31, 0xc0]); // f1: xor eax, eax
+    put(&mut c, 0x07, &[0xc3]); // ret
+    put(&mut c, 0x10, &[0x90]); // f2: nop
+    put(&mut c, 0x11, &[0xc3]); // ret
+    let img = Image::from_raw(Arch::X86_64, Addr(B), c);
+    let man = Manifest::parse(&format!("function {:#x} f1\n", B + 5)).unwrap();
+    let (p, _) = analyze(&img, &man, &Options::default());
+    assert_eq!(p.functions.iter().map(|f| f.entry.0 - B).collect::<Vec<_>>(), vec![0x00, 0x05, 0x10]);
+    assert_eq!(func(&p, B).blocks, vec![blk(B, 0x00, 0x05, &[(Call, Some(0x10)), (TailCall, Some(0x05))])]);
+    assert_eq!(func(&p, B + 5).blocks, vec![blk(B, 0x05, 0x08, &[(Return, None)])]);
+}
+
+#[test]
+fn program_json_round_trip() {
+    for img in [x64_image(), a64_image()] {
+        let (p, _) = analyze(&img, &Manifest::default(), &Options::default());
+        let json = p.to_json();
+        let back = Program::from_json(&json).unwrap();
+        assert_eq!(back, p);
+        assert_eq!(back.arch, img.arch);
+        assert!(json.contains("\"jump_table\"") && json.contains("\"tail_call\"") && json.contains("\"no_return_call\""));
+        assert!(back.functions.iter().any(|f| !f.jump_tables.is_empty()));
+    }
+}
