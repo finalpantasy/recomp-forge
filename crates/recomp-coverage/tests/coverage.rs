@@ -47,13 +47,13 @@ fn a64_fixture() -> (Image, Program) {
 #[test]
 fn a64_decode_known_words() {
     let cases = [
-        (ADD_X0_X1_1, "add", Category::IntAlu, "x0, x1, #1"),
+        (ADD_X0_X1_1, "add", Category::IntAlu, "x0, x1, #0x1"),
         (LDR_X0_X1, "ldr", Category::LoadStore, ""),
-        (B_EQ_8, "b.eq", Category::Branch, ""),
+        (B_EQ_8, "b.c", Category::Branch, ""),
         (FADD_D, "fadd", Category::Fp, "d0, d1, d2"),
         (ADD_V4S, "add", Category::Simd, ""),
         (SVE_ADD, "add", Category::Sve, ""),
-        (NOP, "nop", Category::System, ""),
+        (NOP, "hint", Category::System, ""),
         (RET, "ret", Category::Branch, ""),
     ];
     for (w, m, c, ops) in cases {
@@ -113,23 +113,23 @@ fn a64_gap_report_and_exit_code() {
     assert_eq!(r.gap.as_ref().unwrap().covered_percent_by_count, 100.0);
 
     // add:* and mnemonic lines, comments and blank lines; fadd, sve add and nop missing.
-    let list = "# supported\nadd:*\nLDR  # load\n\nb.eq\nret\n";
+    let list = "# supported\nadd:*\nLDR  # load\n\nb.c\nret\n";
     let mut r = scan(&img, Some(&p)).unwrap();
     r.apply_supported(&Supported::parse(list));
     let g = r.gap.as_ref().unwrap();
     let names: Vec<&str> = g.gaps.iter().map(|x| x.mnemonic.as_str()).collect();
     assert_eq!(g.gaps.len(), 2, "{names:?}");
-    assert!(names.contains(&"fadd") && names.contains(&"nop"));
+    assert!(names.contains(&"fadd") && names.contains(&"hint"));
     assert_eq!(g.unsupported_instructions, 2);
     assert!((g.covered_percent_by_count - 100.0 * 7.0 / 9.0).abs() < 1e-9);
-    // 8 distinct encodings (add x3, ldr, b.eq, fadd, nop, ret), 2 missing.
+    // 8 distinct encodings (add x3, ldr, b.c, fadd, hint, ret), 2 missing.
     assert!((g.covered_percent_by_encodings - 100.0 * 6.0 / 8.0).abs() < 1e-9);
     assert_eq!(r.exit_code(), 2);
 
     // Encoding-level support: list only the immediate ADD encoding, not the vector one.
     let imm = a64::decode(ADD_X0_X1_1, 0).unwrap().encoding;
     let mut r = scan(&img, Some(&p)).unwrap();
-    r.apply_supported(&Supported::parse(&format!("{imm}\nldr\nb.eq\nret\nfadd\nnop\n")));
+    r.apply_supported(&Supported::parse(&format!("{imm}\nldr\nb.c\nret\nfadd\nhint\n")));
     let names: Vec<String> = r.gap.as_ref().unwrap().gaps.iter().map(|g| g.name.clone()).collect();
     assert_eq!(names.len(), 2); // vector ADD and SVE ADD encodings
     assert!(names.iter().all(|n| n.starts_with("add:") && *n != imm));
@@ -165,7 +165,7 @@ fn x86_fixture() -> (Image, Program, usize) {
     let n = code.len();
     let img = Image::from_raw(Arch::X86_64, Addr(BASE), code);
     // First block: everything up to and including the first ret (offset 24); the 0x06 is a data byte.
-    let p = program(Arch::X86_64, &[(BASE, BASE + 24), (BASE + 25, BASE + 26)]);
+    let p = program(Arch::X86_64, &[(BASE, BASE + 25), (BASE + 26, BASE + 27)]);
     (img, p, n)
 }
 
@@ -219,7 +219,7 @@ fn x86_linear_mode_is_approximate() {
     let r = scan(&img, None).unwrap();
     assert!(r.approximate);
     assert_eq!(r.undecodable_count, 1);
-    assert_eq!(r.undecodable, vec![Addr(BASE + 24)]);
+    assert_eq!(r.undecodable, vec![Addr(BASE + 25)]);
     assert_eq!(r.total_instructions, 9);
     assert!(n > 0);
 }
@@ -256,14 +256,14 @@ fn cli_exit_codes() {
             .output()
             .unwrap()
     };
-    let o = run("add:*\nldr\nb.eq\nfadd\nnop\nret\n");
+    let o = run("add:*\nldr\nb.c\nfadd\nhint\nret\n");
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     let o = run("add:*\nldr\n");
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("GAPS"));
     let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
     assert_eq!(j["total_instructions"], 9);
-    assert_eq!(j["gap"]["gaps"].as_array().unwrap().len(), 4); // b.eq, fadd, nop, ret
+    assert_eq!(j["gap"]["gaps"].as_array().unwrap().len(), 4); // b.c, fadd, hint, ret
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -291,4 +291,29 @@ fn bench_64mib() {
         r.encodings.len(),
         rayon::current_num_threads()
     );
+}
+
+#[test]
+fn shipped_supported_list_parses() {
+    let text = include_str!("../supported/recomp-lift-a64.txt");
+    let mut lines = 0;
+    for (i, raw) in text.lines().enumerate() {
+        let l = raw.split('#').next().unwrap().trim();
+        if l.is_empty() {
+            continue;
+        }
+        lines += 1;
+        assert!(
+            l.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == ':' || c == '*'),
+            "line {}: bad token {l:?}",
+            i + 1
+        );
+        assert!(!l.contains(char::is_whitespace), "line {}: more than one token", i + 1);
+    }
+    assert!(lines > 100);
+    let s = Supported::parse(text);
+    for m in ["add", "ldp", "b.ne", "adrp", "ret"] {
+        assert!(s.covers(m, "x:0"), "{m} missing");
+    }
+    assert!(!s.covers("fadd", "fadd:1e602800"));
 }
