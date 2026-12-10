@@ -3,7 +3,7 @@
 //! function starts and ranges against the symbols and DWARF. Every jump table clang emitted
 //! (read from its own assembly output) must be recovered with the same entry count and the
 //! same number of distinct targets. Skips with a note when clang is not installed.
-//! The clang bin directory comes from RECOMP_CLANG_DIR (default: the llvm-mingw toolchain).
+//! The clang bin directory comes from RECOMP_CLANG_DIR, else clang is looked up on PATH.
 
 use recomp_cfg::{analyze, score, Manifest, Options};
 use recomp_core::{Image, Program};
@@ -11,8 +11,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+fn clang_on_path() -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .find(|d| d.join("clang.exe").exists() || d.join("clang").exists())
+        .map(|d| d.to_string_lossy().into_owned())
+}
+
 fn clang_dir() -> Option<PathBuf> {
-    let d = PathBuf::from(std::env::var("RECOMP_CLANG_DIR").unwrap_or_else(|_| "A:/dev/toolchains/llvm-mingw/bin".into()));
+    let d = PathBuf::from(std::env::var("RECOMP_CLANG_DIR").ok().or_else(clang_on_path)?);
     d.join("clang.exe").exists().then_some(d.clone()).or_else(|| d.join("clang").exists().then_some(d))
 }
 

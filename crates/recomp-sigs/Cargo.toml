@@ -1,0 +1,24 @@
+[package]
+name = "recomp-sigs"
+description = "Function signatures from user-supplied libraries (COFF/ELF/ar) matched against a game binary to name functions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "recomp-sigs"
+path = "src/main.rs"
+
+[dependencies]
+recomp-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+object.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+object = { workspace = true, features = ["write"] }

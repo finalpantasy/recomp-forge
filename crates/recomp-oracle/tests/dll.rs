@@ -10,7 +10,14 @@ use recomp_oracle::{run_diff, Oracle};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const CLANG: &str = "A:/dev/toolchains/llvm-mingw/bin/x86_64-w64-mingw32-clang.exe";
+/// `RECOMP_CLANG_DIR` first, then PATH; None when `name` is not installed.
+fn find_tool(name: &str) -> Option<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("RECOMP_CLANG_DIR").map(std::path::PathBuf::from).into_iter().collect();
+    if let Some(p) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&p));
+    }
+    dirs.iter().flat_map(|d| [d.join(format!("{name}.exe")), d.join(name)]).find(|p| p.is_file())
+}
 
 const C_SRC: &str = r#"
 #include <stdint.h>
@@ -48,15 +55,15 @@ fn out_dir() -> PathBuf {
 }
 
 fn build(name: &str, defs: &[&str]) -> Option<PathBuf> {
-    if !Path::new(CLANG).exists() {
-        eprintln!("NOTE: {CLANG} missing; skipping the DLL test");
+    let Some(clang) = find_tool("x86_64-w64-mingw32-clang") else {
+        eprintln!("NOTE: x86_64-w64-mingw32-clang not found (set RECOMP_CLANG_DIR or put it on PATH); DLL test skipped");
         return None;
-    }
+    };
     let dir = out_dir();
     let src = dir.join("cand_src.c");
     std::fs::write(&src, C_SRC).unwrap();
     let dll = dir.join(name);
-    let mut cmd = Command::new(CLANG);
+    let mut cmd = Command::new(&clang);
     cmd.args(["-O2", "-shared", "-o"]).arg(&dll).arg(&src);
     for d in defs {
         cmd.arg(d);

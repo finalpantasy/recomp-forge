@@ -710,12 +710,15 @@ fn all_funcs(opt: bool) -> Vec<Func> {
 }
 
 fn find_clang() -> Option<std::path::PathBuf> {
-    let local = std::path::PathBuf::from("A:/dev/toolchains/llvm-mingw/bin/clang.exe");
-    if local.exists() {
-        return Some(local);
+    let dirs = std::env::var_os("RECOMP_CLANG_DIR").into_iter().chain(std::env::var_os("PATH"));
+    for d in dirs.flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>()) {
+        for n in ["clang.exe", "clang"] {
+            if d.join(n).is_file() {
+                return Some(d.join(n));
+            }
+        }
     }
-    let ok = std::process::Command::new("clang").arg("--version").output().map(|o| o.status.success());
-    ok.unwrap_or(false).then(|| "clang".into())
+    None
 }
 
 #[test]

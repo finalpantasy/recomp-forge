@@ -1,0 +1,22 @@
+[package]
+name = "recomp-rtti"
+description = "Recover C++ classes, inheritance and vtables from MSVC and Itanium RTTI (PE, ELF, Mach-O; x86, x86-64, AArch64) as JSON"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+recomp-core.workspace = true
+object.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rayon = "1"
+cpp_demangle = "0.4"
+
+[[bin]]
+name = "recomp-rtti"
+path = "src/main.rs"

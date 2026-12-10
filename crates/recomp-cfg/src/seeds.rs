@@ -9,6 +9,8 @@ pub struct Seeds {
     /// Known code ranges per function entry (from `.pdata` or `.eh_frame`).
     pub ranges: HashMap<u64, Vec<(u64, u64)>>,
     pub names: HashMap<u64, String>,
+    /// Function starts taken from `.eh_frame` FDEs (or the `.eh_frame_hdr` table).
+    pub fde_seeds: usize,
 }
 
 pub fn collect(img: &Image, man: &Manifest) -> Seeds {
@@ -20,6 +22,7 @@ pub fn collect_with(img: &Image, man: &Manifest, symbols: bool) -> Seeds {
     let mut entries = vec![img.entry.0];
     let mut ranges: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
     let mut names = HashMap::new();
+    let mut fde_seeds = 0usize;
     for s in img.symbols.iter().filter(|_| symbols) {
         if s.kind == SymbolKind::Function && s.addr.0 != 0 {
             entries.push(s.addr.0);
@@ -33,6 +36,13 @@ pub fn collect_with(img: &Image, man: &Manifest, symbols: bool) -> Seeds {
     for (s, e) in eh_frame(img) {
         ranges.entry(s).or_default().push((s, e));
         entries.push(s);
+        fde_seeds += 1;
+    }
+    if !img.sections.iter().any(|s| s.name == ".eh_frame") {
+        for s in eh_frame_hdr(img) {
+            entries.push(s);
+            fde_seeds += 1;
+        }
     }
     for (a, n) in &man.functions {
         entries.push(*a);
@@ -42,7 +52,7 @@ pub fn collect_with(img: &Image, man: &Manifest, symbols: bool) -> Seeds {
     }
     entries.sort_unstable();
     entries.dedup();
-    Seeds { entries, ranges, names }
+    Seeds { entries, ranges, names, fde_seeds }
 }
 
 fn u32le(b: &[u8]) -> u32 {
@@ -146,6 +156,11 @@ impl<'a> Rd<'a> {
 
 /// Read a DW_EH_PE-encoded value. `va` is the section's address (for pc-relative values).
 fn read_enc(r: &mut Rd, enc: u8, va: u64, ps: usize) -> Option<u64> {
+    read_enc_base(r, enc, va, va, ps)
+}
+
+/// Like [`read_enc`]; `base` is the address that data-relative (`0x30`) values add to.
+fn read_enc_base(r: &mut Rd, enc: u8, va: u64, base: u64, ps: usize) -> Option<u64> {
     let field = va + r.p as u64;
     let v = match enc & 0x0f {
         0 => {
@@ -168,6 +183,7 @@ fn read_enc(r: &mut Rd, enc: u8, va: u64, ps: usize) -> Option<u64> {
     match enc & 0x70 {
         0 => Some(v),
         0x10 => Some(field.wrapping_add(v)),
+        0x30 => Some(base.wrapping_add(v)),
         _ => None,
     }
 }
@@ -298,4 +314,37 @@ pub fn data_pointers(img: &Image) -> Vec<u64> {
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// Initial locations from the `.eh_frame_hdr` binary-search table (used when the image has no
+/// `.eh_frame` section, e.g. an ELF converted from a Switch module that kept only the header).
+pub fn eh_frame_hdr(img: &Image) -> Vec<u64> {
+    let mut out = Vec::new();
+    if let Some(sec) = img.sections.iter().find(|s| s.name == ".eh_frame_hdr") {
+        hdr_table(&sec.data, sec.vaddr.0, img.arch.pointer_size(), &mut out);
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn hdr_table(d: &[u8], va: u64, ps: usize, out: &mut Vec<u64>) -> Option<()> {
+    let mut r = Rd { d, p: 0 };
+    if r.u8()? != 1 {
+        return None;
+    }
+    let (ptr_enc, cnt_enc, tab_enc) = (r.u8()?, r.u8()?, r.u8()?);
+    if ptr_enc != 0xff {
+        read_enc_base(&mut r, ptr_enc, va, va, ps)?;
+    }
+    if cnt_enc == 0xff || tab_enc == 0xff {
+        return None;
+    }
+    let n = read_enc_base(&mut r, cnt_enc, va, va, ps)?;
+    for _ in 0..n {
+        let loc = read_enc_base(&mut r, tab_enc, va, va, ps)?;
+        read_enc_base(&mut r, tab_enc, va, va, ps)?;
+        out.push(loc);
+    }
+    Some(())
 }

@@ -7,10 +7,17 @@ use recomp_nx::elf::{to_elf, ElfOptions, DEFAULT_BASE, IMPORT_MARKER};
 use recomp_nx::fromelf::{build_nso, FromElfOpts};
 use recomp_nx::module::{LoadOpts, Module};
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::process::Command;
 
-const CLANG: &str = "A:/dev/toolchains/llvm-mingw/bin/clang.exe";
+/// `RECOMP_CLANG_DIR` first, then PATH; None when `name` is not installed.
+fn find_tool(name: &str) -> Option<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("RECOMP_CLANG_DIR").map(std::path::PathBuf::from).into_iter().collect();
+    if let Some(p) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&p));
+    }
+    dirs.iter().flat_map(|d| [d.join(format!("{name}.exe")), d.join(name)]).find(|p| p.is_file())
+}
+
 const B: u64 = DEFAULT_BASE;
 
 const SRC: &str = r#"
@@ -91,6 +98,16 @@ fn check(orig: &[u8], newelf: &[u8]) {
             let i = (slot - addr) as usize;
             want[i..i + 8].copy_from_slice(&v.to_le_bytes());
         }
+        if s.name().unwrap() == ".dynamic" {
+            // d_ptr entries become absolute addresses
+            for c in want.chunks_exact_mut(16) {
+                let tag = u64::from_le_bytes(c[..8].try_into().unwrap());
+                let val = u64::from_le_bytes(c[8..].try_into().unwrap());
+                if [3, 4, 5, 6, 7, 12, 13, 17, 23, 25, 26, 32, 0x6fff_fef5, 0x6fff_fff0, 0x6fff_fffc, 0x6fff_fffe].contains(&tag) && val != 0 {
+                    c[8..].copy_from_slice(&(B + val).to_le_bytes());
+                }
+            }
+        }
         assert_eq!(span(&img, B + addr, size), want, "section {} differs", s.name().unwrap());
         compared += 1;
     }
@@ -122,15 +139,15 @@ fn check(orig: &[u8], newelf: &[u8]) {
 
 #[test]
 fn clang_elf_nso_elf_roundtrip() {
-    if !Path::new(CLANG).exists() {
-        eprintln!("SKIP clang_elf_nso_elf_roundtrip: {CLANG} not found");
+    let Some(clang) = find_tool("clang") else {
+        eprintln!("NOTE: clang not found (set RECOMP_CLANG_DIR or put it on PATH); clang_elf_nso_elf_roundtrip skipped");
         return;
-    }
+    };
     let dir = std::env::temp_dir().join(format!("recomp-nx-clang-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (c, elf) = (dir.join("t.c"), dir.join("t.elf"));
     std::fs::write(&c, SRC).unwrap();
-    let out = Command::new(CLANG)
+    let out = Command::new(&clang)
         .args(["--target=aarch64-linux-gnu", "-O2", "-fPIC", "-shared", "-nostdlib", "-ffreestanding", "-fuse-ld=lld", "-Wl,-z,max-page-size=4096", "-o"])
         .arg(&elf)
         .arg(&c)
