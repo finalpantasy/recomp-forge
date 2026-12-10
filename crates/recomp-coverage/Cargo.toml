@@ -1,0 +1,28 @@
+[package]
+name = "recomp-coverage"
+description = "Whole-binary instruction coverage scanner for AArch64 and x86 / x86-64, with a gap report"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "recomp_coverage"
+
+[[bin]]
+name = "recomp-coverage"
+path = "src/main.rs"
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[dependencies]
+recomp-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+iced-x86.workspace = true
+disarm64 = "0.2"
+rayon = "1"
