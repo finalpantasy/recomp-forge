@@ -49,6 +49,54 @@ impl Sec {
 
 const SEG_FLAGS: [u64; 3] = [2 | 4, 2, 2 | 1];
 
+/// Read one DW_EH_PE value at `*p` (advancing it); `field_off` is the module offset of the field
+/// for pc-relative encodings.
+fn dw_value(mem: &[u8], p: &mut usize, enc: u8, field_off: u64) -> Option<u64> {
+    let (v, n) = match enc & 0x0f {
+        0 | 4 | 0xc => (rd_u64(mem, *p)?, 8),
+        2 => (u16::from_le_bytes(mem.get(*p..*p + 2)?.try_into().ok()?) as u64, 2),
+        0xa => (u16::from_le_bytes(mem.get(*p..*p + 2)?.try_into().ok()?) as i16 as i64 as u64, 2),
+        3 => (rd_u32(mem, *p)? as u64, 4),
+        0xb => (rd_u32(mem, *p)? as i32 as i64 as u64, 4),
+        _ => return None,
+    };
+    *p += n;
+    match enc & 0x70 {
+        0 => Some(v),
+        0x10 => Some(field_off.wrapping_add(v)),
+        _ => None,
+    }
+}
+
+/// Locate `.eh_frame` from the `.eh_frame_hdr` pointer: (offset, size) from the module base.
+/// The size comes from walking the CIE/FDE records to the zero terminator (included) or the
+/// end of the segment. Offsets are module-relative, so an absolute pointer is read as base 0.
+pub fn eh_frame_range(m: &Module, mem: &[u8]) -> Option<(u32, u32)> {
+    let (hoff, hsz) = m.eh_frame_hdr?;
+    let hdr = mem.get(hoff as usize..(hoff as usize).checked_add(hsz as usize)?)?;
+    if hdr.len() < 4 || hdr[0] != 1 || hdr[1] == 0xff {
+        return None;
+    }
+    let mut p = 4usize;
+    let start = u32::try_from(dw_value(hdr, &mut p, hdr[1], hoff as u64 + 4)?).ok()?;
+    let seg = m.segments.iter().find(|s| start >= s.mem_off && (start as u64) < s.mem_off as u64 + s.data.len() as u64)?;
+    let end = seg.mem_off as usize + seg.data.len();
+    let mut q = start as usize;
+    while q + 4 <= end {
+        let len = rd_u32(mem, q)? as usize;
+        if len == 0 {
+            q += 4;
+            break;
+        }
+        q = if len == 0xffff_ffff { q.checked_add(12)?.checked_add(rd_u64(mem, q + 4)? as usize)? } else { q.checked_add(4)?.checked_add(len)? };
+        if q > end {
+            q = end;
+            break;
+        }
+    }
+    (q > start as usize).then(|| (start, (q - start as usize) as u32))
+}
+
 /// Split each segment into non-overlapping named sections.
 pub fn plan_sections(m: &Module) -> Vec<Sec> {
     let mut specials: Vec<Sec> = Vec::new();
@@ -63,6 +111,8 @@ pub fn plan_sections(m: &Module) -> Vec<Sec> {
     add(".rela.dyn", m.dyn_info.rela.map(|(a, s)| (a as u32, s as u32)), 4, Some(".dynsym"), 0, 24);
     add(".rela.plt", m.dyn_info.jmprel.map(|(a, s)| (a as u32, s as u32)), 4, Some(".dynsym"), 0, 24);
     add(".eh_frame_hdr", m.eh_frame_hdr, 1, None, 0, 0);
+    let eh_range = eh_frame_range(m, &m.mem());
+    add(".eh_frame", eh_range, 1, None, 0, 0);
     let mut out = Vec::new();
     for (i, seg) in m.segments.iter().enumerate() {
         let (s, e) = (seg.mem_off, seg.mem_off + seg.data.len() as u32);
@@ -150,6 +200,21 @@ pub fn to_elf(m: &Module, o: &ElfOptions) -> Result<ElfResult> {
                 .unwrap_or(0xfff1);
             mem[p + 6..p + 8].copy_from_slice(&idx.to_le_bytes());
             mem[p + 8..p + 16].copy_from_slice(&(o.base + val).to_le_bytes());
+        }
+    }
+
+    // .dynamic: d_ptr values become absolute addresses so readers (llvm-readelf) can map them.
+    if let Some((d, sz)) = m.dynamic {
+        const PTR_TAGS: [u64; 16] = [3, 4, 5, 6, 7, 12, 13, 17, 23, 25, 26, 32, 0x6fff_fef5, 0x6fff_fff0, 0x6fff_fffc, 0x6fff_fffe];
+        for i in 0..(sz as usize / 16) {
+            let p = d as usize + i * 16;
+            let (Some(tag), Some(val)) = (rd_u64(&mem, p), rd_u64(&mem, p + 8)) else { break };
+            if tag == 0 {
+                break;
+            }
+            if PTR_TAGS.contains(&tag) && val != 0 {
+                mem[p + 8..p + 16].copy_from_slice(&o.base.wrapping_add(val).to_le_bytes());
+            }
         }
     }
 
