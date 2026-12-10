@@ -65,8 +65,11 @@ pub fn build_mem(seed: u64, mod_off: usize) -> Vec<u8> {
     rela(&mut m, 1, SLOT_REL2 as u64, 1027, 0, 0x1000);
     rela(&mut m, 2, SLOT_GLOB as u64, 1025, 1, 0);
     m[0x1600..0x1620].copy_from_slice(&[0x01, 0x1b, 0x03, 0x3b, 0xAA, 0xBB, 0xCC, 0xDD, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    // SysV hash: one bucket, four chain entries (null + three symbols)
+    put32(&mut m, 0x1700, 1);
+    put32(&mut m, 0x1704, 4);
     // .dynamic
-    let dynv: [(u64, u64); 8] = [(5, 0x1100), (6, 0x1200), (10, 0x40), (11, 24), (7, 0x1400), (8, 72), (9, 24), (0, 0)];
+    let dynv: [(u64, u64); 8] = [(5, 0x1100), (6, 0x1200), (10, 0x40), (11, 24), (7, 0x1400), (8, 72), (4, 0x1700), (0, 0)];
     for (i, (t, v)) in dynv.iter().enumerate() {
         put64(&mut m, DATA as usize + 16 * i, *t);
         put64(&mut m, DATA as usize + 16 * i + 8, *v);

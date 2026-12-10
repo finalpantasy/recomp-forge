@@ -50,6 +50,15 @@ enum Cmd {
         #[arg(long)]
         no_verify: bool,
     },
+    /// Build an NSO from an AArch64 ELF (zero-based, e.g. linked with -shared).
+    FromElf {
+        file: PathBuf,
+        #[arg(short, long)]
+        out: PathBuf,
+        /// LZ4-compress the segments.
+        #[arg(long)]
+        compress: bool,
+    },
     /// Export sections and symbols as JSON.
     Export {
         file: PathBuf,
@@ -198,6 +207,12 @@ fn main() -> Result<()> {
                 r.relocs_applied,
                 r.relocs_skipped
             );
+        }
+        Cmd::FromElf { file, out, compress } => {
+            let b = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let nso = recomp_nx::fromelf::build_nso(&b, &recomp_nx::fromelf::FromElfOpts { compress })?;
+            std::fs::write(&out, &nso)?;
+            eprintln!("wrote {} ({} bytes)", out.display(), nso.len());
         }
         Cmd::Export { file, base, out, no_verify } => {
             let m = load(&file, no_verify)?;

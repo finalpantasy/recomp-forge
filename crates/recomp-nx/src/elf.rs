@@ -125,7 +125,7 @@ fn w64(v: &mut Vec<u8>, x: u64) {
 }
 
 pub fn to_elf(m: &Module, o: &ElfOptions) -> Result<ElfResult> {
-    ensure!(o.base % 0x1000 == 0, "base must be page aligned");
+    ensure!(o.base % 0x1000 == 0 && o.base < (1 << 48), "base must be page aligned and below 2^48");
     let secs = plan_sections(m);
     // Section header indices: 0 null, then secs, then .bss, then .shstrtab.
     let has_bss = m.bss_size > 0;
@@ -135,7 +135,7 @@ pub fn to_elf(m: &Module, o: &ElfOptions) -> Result<ElfResult> {
     // Patch dynsym in place: absolute values and real section indices.
     if let Some((so, ss)) = m.dynsym {
         let bss_idx = secs.len() + 1;
-        for i in 1..(ss as usize / 24) {
+        for i in 1..(ss as usize / 24).min(1 << 20) {
             let p = so as usize + i * 24;
             let (Some(shndx), Some(val)) = (crate::rd_u16(&mem, p + 6), rd_u64(&mem, p + 8)) else { break };
             if shndx == 0 {

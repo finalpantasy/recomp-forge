@@ -25,6 +25,7 @@ pub struct DynInfo {
     pub symtab: Option<u64>,
     pub strsz: u64,
     pub hash: Option<u64>,
+    pub gnu_hash: Option<u64>,
     pub rela: Option<(u64, u64)>,
     pub jmprel: Option<(u64, u64)>,
 }
@@ -75,7 +76,7 @@ impl Default for LoadOpts {
     }
 }
 
-const MAX_IMAGE: u64 = 1 << 30;
+const MAX_IMAGE: u64 = 1 << 28;
 
 pub fn is_nso(b: &[u8]) -> bool {
     b.get(0..4) == Some(b"NSO0")
@@ -117,6 +118,8 @@ impl Module {
             let compressed = flags & (1 << i) != 0;
             let check = flags & (1 << (3 + i)) != 0;
             ensure!(size as u64 <= MAX_IMAGE, "segment {i} too large");
+            // LZ4 cannot expand more than about 255:1; refuse absurd claims before allocating.
+            ensure!(!compressed || size <= csize.saturating_mul(255).saturating_add(64), "segment {i} size is implausible for its compressed size");
             let data = if compressed {
                 let raw = b
                     .get(file_off..file_off.saturating_add(csize))
@@ -146,7 +149,7 @@ impl Module {
         let ro_off = segments[1].mem_off;
         let rel = |o: usize| -> Option<(u32, u32)> {
             let (off, sz) = (rd_u32(b, o)?, rd_u32(b, o + 4)?);
-            (sz != 0).then(|| (ro_off.checked_add(off)?, sz)).flatten()
+            if sz == 0 { None } else { Some((ro_off.checked_add(off)?, sz)) }
         };
         let mut m = Module {
             kind: Kind::Nso,
@@ -285,6 +288,7 @@ impl Module {
                     7 => di.rela = Some((val, 0)),
                     8 => relasz = val,
                     10 => di.strsz = val,
+                    0x6fff_fef5 => di.gnu_hash = Some(val),
                     23 => di.jmprel = Some((val, 0)),
                     _ => {}
                 }
@@ -311,14 +315,16 @@ impl Module {
             let header_sz = self.dynsym.map(|d| d.1).unwrap_or(0);
             let sz = if header_sz > 0 {
                 header_sz as u64
-            } else if let (Some(h), true) = (di.hash, true) {
+            } else if let Some(h) = di.hash {
                 rd_u32(mem, h as usize + 4).map(|n| n as u64 * 24).unwrap_or(0)
+            } else if let Some(n) = di.gnu_hash.and_then(|g| gnu_hash_symbol_count(mem, g as usize)) {
+                n * 24
             } else {
                 0
             };
             let sz = if sz == 0 {
                 match di.strtab {
-                    Some(st) if st > sym => st - sym,
+                    Some(st) if st > sym => (st - sym) / 24 * 24,
                     _ => 0,
                 }
             } else {
@@ -334,7 +340,7 @@ impl Module {
         let (Some((so, ss)), Some((to, ts))) = (self.dynsym, self.dynstr) else { return Vec::new() };
         let strs = mem.get(to as usize..(to as usize).saturating_add(ts as usize).min(mem.len())).unwrap_or(&[]);
         let mut out = Vec::new();
-        for i in 1..(ss as usize / 24) {
+        for i in 1..(ss as usize / 24).min(1 << 20) {
             let p = so as usize + i * 24;
             let (Some(name), Some(&info), Some(shndx), Some(value), Some(size)) =
                 (rd_u32(&mem, p), mem.get(p + 4), crate::rd_u16(&mem, p + 6), rd_u64(&mem, p + 8), rd_u64(&mem, p + 16))
@@ -365,13 +371,38 @@ impl Module {
         let mem = self.mem();
         let mut v = Vec::new();
         for (a, sz) in [self.dyn_info.rela, self.dyn_info.jmprel].into_iter().flatten() {
-            for i in 0..(sz / 24) {
-                let p = (a + i * 24) as usize;
-                if let (Some(o), Some(info), Some(add)) = (rd_u64(&mem, p), rd_u64(&mem, p + 8), rd_u64(&mem, p + 16)) {
-                    v.push((o, info as u32, (info >> 32) as u32, add as i64));
-                }
+            for i in 0..(sz / 24).min(1 << 22) {
+                let Some(p) = i.checked_mul(24).and_then(|d| a.checked_add(d)).and_then(|p| usize::try_from(p).ok()).filter(|&p| p < mem.len()) else { break };
+                let (Some(o), Some(info), Some(add)) = (rd_u64(&mem, p), rd_u64(&mem, p + 8), rd_u64(&mem, p + 16)) else { break };
+                v.push((o, info as u32, (info >> 32) as u32, add as i64));
             }
         }
         v
     }
+}
+
+/// Number of dynamic symbols (including the null entry) implied by a GNU hash table at `g`:
+/// the end of the hash chain that starts at the highest bucket.
+fn gnu_hash_symbol_count(mem: &[u8], g: usize) -> Option<u64> {
+    let nbuckets = rd_u32(mem, g)? as usize;
+    let symoffset = rd_u32(mem, g.checked_add(4)?)? as usize;
+    let bloom = rd_u32(mem, g.checked_add(8)?)? as usize;
+    let buckets = g.checked_add(16)?.checked_add(bloom.checked_mul(8)?)?;
+    let chains = buckets.checked_add(nbuckets.checked_mul(4)?)?;
+    let mut last = 0usize;
+    for i in 0..nbuckets.min(1 << 22) {
+        last = last.max(rd_u32(mem, buckets + 4 * i)? as usize);
+    }
+    if last < symoffset {
+        return Some(symoffset as u64);
+    }
+    let mut idx = last;
+    for _ in 0..(1 << 22) {
+        let h = rd_u32(mem, chains.checked_add(idx.checked_sub(symoffset)?.checked_mul(4)?)?)?;
+        idx += 1;
+        if h & 1 != 0 {
+            return Some(idx as u64);
+        }
+    }
+    None
 }

@@ -5,6 +5,7 @@
 
 pub mod containers;
 pub mod elf;
+pub mod fromelf;
 pub mod module;
 pub mod nca;
 pub mod testgen;

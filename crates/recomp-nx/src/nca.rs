@@ -96,8 +96,8 @@ pub fn parse_header(file: &[u8], header_key: &[u8]) -> Result<NcaInfo> {
     ensure!(file.len() >= 0xC00, "file shorter than an NCA header");
     let mut h = file[..0xC00].to_vec();
     xts(header_key, &mut h[..0x400], 0, false)?;
-    let magic = &h[0x200..0x204];
-    match magic {
+    let magic: [u8; 4] = h[0x200..0x204].try_into().unwrap();
+    match &magic {
         b"NCA3" => xts(header_key, &mut h[0x400..], 2, false)?,
         b"NCA2" => {
             for i in 0..4 {
@@ -125,7 +125,7 @@ pub fn parse_header(file: &[u8], header_key: &[u8]) -> Result<NcaInfo> {
         });
     }
     Ok(NcaInfo {
-        magic: String::from_utf8_lossy(magic).into_owned(),
+        magic: String::from_utf8_lossy(&magic).into_owned(),
         distribution: h[0x204],
         content_type: h[0x205],
         content_size: rd_u64(&h, 0x208).unwrap(),
