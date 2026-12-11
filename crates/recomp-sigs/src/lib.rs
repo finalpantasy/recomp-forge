@@ -11,3 +11,6 @@ pub mod matcher;
 pub use db::{Db, RefKind, Sig, SigRef};
 pub use gen::{gen_file_bytes, GenOptions, GenStats};
 pub use matcher::{apply_to_program, match_image, Match, MatchReport, MatchStats};
+pub mod fid;
+pub mod fid_hash;
+pub mod fidb;
