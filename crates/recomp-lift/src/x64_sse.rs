@@ -245,7 +245,8 @@ impl Xb {
         let regs: Vec<Register> = (0..n).filter(|&i| ins.op_kind(i) == OpKind::Register).map(|i| ins.op_register(i)).collect();
         let mn = ins.mnemonic();
         let has_xmm = regs.iter().any(|r| r.is_xmm());
-        if !has_xmm && !matches!(mn, Mnemonic::Ldmxcsr | Mnemonic::Stmxcsr) {
+        let no_xmm_ok = matches!(mn, Mnemonic::Ldmxcsr | Mnemonic::Stmxcsr | Mnemonic::Cvttss2si | Mnemonic::Cvtss2si | Mnemonic::Cvttsd2si | Mnemonic::Cvtsd2si);
+        if !has_xmm && !no_xmm_ok {
             return None;
         }
         if regs.iter().any(|r| r.is_mm() || r.is_ymm() || r.is_zmm()) || ins.encoding() != EncodingKind::Legacy {
