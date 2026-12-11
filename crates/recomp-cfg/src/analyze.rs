@@ -59,6 +59,24 @@ impl<'a> Hist<'a> {
     }
     /// Instructions before `from`, nearest first: the fall-through predecessor, else the first
     /// jump that reached the block. Stops at calls.
+    /// Like [`Hist::back`], but walks up to `limit` instructions and through calls (for a
+    /// callee-saved register set once, far above its use).
+    pub fn back_far(self, from: u64, limit: u32) -> impl Iterator<Item = (u64, &'a Node)> + 'a {
+        let (mut cur, mut left) = (from, limit);
+        std::iter::from_fn(move || {
+            if left == 0 {
+                return None;
+            }
+            left -= 1;
+            let p = if self.jump_first {
+                *self.jprev.get(&cur).or_else(|| self.prev.get(&cur))?
+            } else {
+                *self.prev.get(&cur).or_else(|| self.jprev.get(&cur))?
+            };
+            cur = p;
+            Some((p, self.nodes.get(&p)?))
+        })
+    }
     pub fn back(self, from: u64) -> impl Iterator<Item = (u64, &'a Node)> + 'a {
         let (mut cur, mut left) = (from, 32u32);
         std::iter::from_fn(move || {
