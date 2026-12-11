@@ -28,6 +28,7 @@ code, data or translated output ships here.
 | Functions found / lifted | 163,398 found, 161,750 lifted to C (8.96 M instructions) |
 | Instructions the lifter cannot translate yet | 56 sites in 54 functions |
 | Build output | 1.5 GB of C in about 1,000 units, one 186 MB DLL, 0 compile errors |
+| Full rebuild time | About 30 s wall with the Cranelift backend (`recomp-clift build`); over 10 min with clang -O1 |
 | Runs | Boots through its own startup and writes its own `game.log.txt` |
 | Window / first frame | Not yet: display detection works and the X11 window path is reached; the current stop is a crash under diagnosis |
 
@@ -193,7 +194,7 @@ What recomp-forge adds:
 | **Tooling** | |
 | `recomp-mcp` | MCP server: functions, xrefs, strings, constants, disassembly, lifted C, RTTI and coverage for AI agents |
 | `recomp-triage` | Reads a boot log, link map and CFG and names the guest function and instruction behind a crash or hang |
-| `recomp-clift` | Experimental Cranelift backend: compiles the lifter IR to machine code without C (all of ATS in 139 CPU-seconds vs 2,635 for clang -O1) |
+| `recomp-clift` | Cranelift backend: compiles the lifter IR straight to COFF objects, no C. Builds the whole ATS DLL in about 30 s; it boots through the same startup as the clang build |
 | **Verification** | |
 | `recomp-difftest` | Runs thousands of lifted functions against the original machine code in Unicorn and ranks every mismatch |
 | `recomp-oracle` | Diffs one guest function against its recompiled version on random inputs |
