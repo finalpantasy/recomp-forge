@@ -29,3 +29,21 @@ Output in `<out>`: `selection.json`, `build/` (lifted C, DLL), `results.jsonl`, 
   byte, found by tracing the original run of the failing input. It marks where the value is produced.
 - Needs: mingw clang (`RECOMP_CLANG_DIR`, PATH, or `--cc`) and the Unicorn build setup from
   `crates/recomp-oracle/BUILDING.md`. The test `tests/synthetic.rs` skips without clang.
+
+## Build environment (Windows)
+
+`unicorn-engine-sys` runs bindgen and cmake at build time, so a clean target dir needs all of this
+(proved on a fresh `CARGO_TARGET_DIR`):
+
+```
+PATH += <libclang dir>;<cmake bin>;<llvm-mingw bin>      # libclang.dll and its dependent DLLs together
+LIBCLANG_PATH=<libclang dir>
+BINDGEN_EXTRA_CLANG_ARGS=-isystem <clang resource include> -isystem <ucrt64 include>
+cargo --config <patch.toml> test --release -p recomp-difftest
+```
+
+`patch.toml` must patch `unicorn-engine-sys` to the symlink-free copy (see
+`crates/recomp-oracle/BUILDING.md`); without it cmake fails on the symlink privilege. A missing
+`BINDGEN_EXTRA_CLANG_ARGS` shows up as bindgen not finding libclang or system headers. On this PC the
+whole set is in `A:/dev/recomp-forge-targets/b.ps1`. Building without Unicorn is not possible: the
+tool exists to run the original code in it.
