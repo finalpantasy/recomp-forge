@@ -1,7 +1,7 @@
 //! Generated: const-generic entry points (one distinct fn pointer per slot).
 use recomp_rt_linux::HostFn;
-pub const N_THUNKS: usize = 89;
-pub static THUNKS: [HostFn; 89] = [
+pub const N_THUNKS: usize = 91;
+pub static THUNKS: [HostFn; 91] = [
     crate::thunk::<0>,
     crate::thunk::<1>,
     crate::thunk::<2>,
@@ -91,6 +91,8 @@ pub static THUNKS: [HostFn; 89] = [
     crate::thunk::<86>,
     crate::thunk::<87>,
     crate::thunk::<88>,
+    crate::thunk::<89>,
+    crate::thunk::<90>,
 ];
 pub const N_CB: usize = 32;
 pub static CB_SLOTS: [extern "system" fn(u64, u64, u64, u64, u64) -> u64; 32] = [

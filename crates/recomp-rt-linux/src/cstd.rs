@@ -751,7 +751,8 @@ pub fn lookup(name: &str) -> Option<HostFn> {
         },
         "__ctype_get_mb_cur_max" => |_, r| r.set_ret(6),
         "bindtextdomain" => |_, r| r.set_ret(r.arg(1)),
-        "dgettext" | "gettext" => |_, r| r.set_ret(r.arg(1)),
+        "dgettext" => |_, r| r.set_ret(r.arg(1)),
+        "gettext" => |_, r| r.set_ret(r.arg(0)),
         "bind_textdomain_codeset" | "textdomain" => |_, r| r.set_ret(0),
         // wide characters
         "wcslen" => |rt, r| r.set_ret(wcslen_at(rt, r.arg(0))),

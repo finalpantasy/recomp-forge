@@ -193,30 +193,59 @@ fn drain_log() {
 
 extern "C" fn hook_unhandled(r: *mut CRegs, addr: u64, word: u32, fs: u64) {
     let g = g();
+    let c = unsafe { &mut *r };
+    snap(c);
+    TFS.with(|t| t.set(fs));
     if is_div(g, addr) {
-        // a lifted div/idiv whose divisor was 0 (or quotient overflowed): Linux raises SIGFPE, not SIGILL
-        snap(unsafe { &*r });
-        let c = unsafe { &*r };
+        // a lifted div/idiv whose divisor was 0 (or quotient overflowed): #DE, SIGFPE/FPE_INTDIV on Linux
         let names = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
         let regs: Vec<String> = names.iter().zip(&c.gpr).map(|(n, v)| format!("{n}={v:#x}")).collect();
         note(&format!("SIGFPE (integer divide fault) at {addr:#x}; regs at the fault: {}", regs.join(" ")));
-        stop(&format!("SIGFPE: integer divide fault at {addr:#x} (word {word:#010x}); a guest SIGFPE handler is not called"), 136);
+        deliver(c, fs, 8, 1, addr, addr, 0);
+        stop(&format!("SIGFPE: integer divide fault at {addr:#x} (word {word:#010x}), no guest handler"), 136);
     }
-    let handler = g.rt.sig_handler(4);
-    if handler > 1 {
-        note(&format!("SIGILL at {addr:#x} (word {word:#010x}) -> handler {handler:#x}"));
-        let c = unsafe { &mut *r };
-        let mut regs = to_regs(c, fs);
-        regs.gpr[RSP] = (regs.gpr[RSP] - 256) & !0xf;
-        regs.gpr[RDI] = 4;
-        regs.gpr[RSI] = 0;
-        regs.gpr[RDX] = 0;
-        g.rt.call(&mut regs, handler);
-        from_regs(c, &regs);
-        stop(&format!("SIGILL handler {handler:#x} returned for instruction at {addr:#x} (word {word:#010x})"), 98);
+    // #UD: SIGILL / ILL_ILLOPN
+    deliver(c, fs, 4, 2, addr, addr, 6);
+    let rsp = c.gpr[RSP];
+    stop(&format!("unhandled instruction at {addr:#x} (word {word:#010x}), rsp {rsp:#x}, no SIGILL handler"), 98);
+}
+
+thread_local! {
+    static IN_SIGNAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Guest fs base of this host thread at its last import or trap.
+    static TFS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Deliver synchronous signal `sig` to the guest handler, Linux style: siginfo and ucontext on the
+/// guest stack, handler(sig, info, uc). A handler that longjmps (the game's CPU probes) never comes
+/// back here. Returns only when there is no handler; a handler that returns or exits ends the run
+/// (resuming mid-function at a new rip is not supported).
+fn deliver(c: &mut CRegs, fs: u64, sig: i32, code: i32, fault_addr: u64, rip: u64, trapno: u64) {
+    let g = g();
+    let handler = g.rt.sig_handler(sig);
+    if handler <= 1 {
+        return;
     }
-    let rsp = unsafe { (*r).gpr[RSP] };
-    stop(&format!("unhandled instruction at {addr:#x} (word {word:#010x}), rsp {rsp:#x}"), 98);
+    if IN_SIGNAL.with(|s| s.replace(true)) {
+        stop(&format!("signal {sig} at {rip:#x} while running a guest signal handler"), 128 + sig);
+    }
+    let Some(f) = recomp_rt_linux::sigframe::write_frame(&g.rt.mem, &c.gpr, rip, c.rflags, c.mxcsr as u32, &c.xmm, sig, code, fault_addr, trapno) else {
+        stop(&format!("signal {sig} at {rip:#x}: no room for a signal frame below rsp {:#x}", c.gpr[RSP]), 128 + sig);
+    };
+    note(&format!("signal {sig} (code {code}) at {rip:#x} addr {fault_addr:#x} -> handler {handler:#x} info {:#x} uc {:#x}", f.info, f.uc));
+    let mut regs = to_regs(c, fs);
+    regs.gpr[RSP] = f.sp;
+    regs.gpr[RDI] = sig as u64;
+    regs.gpr[RSI] = f.info;
+    regs.gpr[RDX] = f.uc;
+    regs.gpr[RAX] = 0;
+    g.rt.call(&mut regs, handler);
+    IN_SIGNAL.with(|s| s.set(false));
+    if let Some(code) = g.rt.exited() {
+        stop(&format!("guest exit from signal {sig} handler {handler:#x}, code {code}"), code as i32);
+    }
+    let (_, nrip, _) = recomp_rt_linux::sigframe::read_frame(&g.rt.mem, f.uc);
+    stop(&format!("signal {sig} handler {handler:#x} returned for {rip:#x} (resume rip {nrip:#x}); resuming is not supported"), 128 + sig);
 }
 
 extern "C" fn hook_syscall(r: *mut CRegs, fs: u64) {
@@ -233,6 +262,7 @@ extern "C" fn hook_syscall(r: *mut CRegs, fs: u64) {
 }
 
 static LIB_BASE: AtomicU64 = AtomicU64::new(0);
+static LIB_SIZE: AtomicU64 = AtomicU64::new(0);
 
 extern "system" fn veh(p: *mut [usize; 2]) -> i32 {
     unsafe {
@@ -252,6 +282,24 @@ extern "system" fn veh(p: *mut [usize; 2]) -> i32 {
                 if g.rt.mem.commit_fault(info1) {
                     return -1; // EXCEPTION_CONTINUE_EXECUTION: a lazily reserved guest page was touched
                 }
+            }
+        }
+        let base = LIB_BASE.load(Ordering::Relaxed);
+        // a fault in lifted code is the guest's own SIGSEGV / SIGFPE: let its handler see it (registers are
+        // this thread's as of its last import; the exact guest rip of the fault is not tracked)
+        let snapd = TSNAP.with(|t| t.get());
+        if let (Some(s), Some(g)) = (snapd, G.get()) {
+            if rip >= base && rip - base < LIB_SIZE.load(Ordering::Relaxed) {
+                let (sig, scode, trap) = if code == 0xC000_0094 { (8, 1, 0) } else if code == 0xC000_0005 { (11, 1, 14) } else { (4, 2, 6) };
+                let hb = g.rt.mem.ptr(g.rt.mem.guest_base, 1).map_or(0, |p| p as u64);
+                let gaddr = if info1 >= hb && info1 - hb < g.rt.mem.size { info1 - hb + g.rt.mem.guest_base } else { info1 };
+                let mut c = std::mem::zeroed::<CRegs>();
+                c.gpr.copy_from_slice(&s[..16]);
+                c.rflags = 0x202;
+                c.mxcsr = 0x1f80;
+                let fs = TFS.with(|t| t.get());
+                note(&format!("host exception {code:#x} at lifted.dll rva {:#x}, guest address {gaddr:#x}", rip.wrapping_sub(base)));
+                deliver(&mut c, fs, sig, scode, if sig == 11 { gaddr } else { 0 }, 0, trap);
             }
         }
         let base = LIB_BASE.load(Ordering::Relaxed);
@@ -314,6 +362,7 @@ extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64, c
         Some(name) => {
             note(&name);
             snap(unsafe { &*r });
+            TFS.with(|t| t.set(fs));
             let c = unsafe { &mut *r };
             let mut regs = to_regs(c, fs);
             let env = regs.arg(0);
@@ -323,6 +372,17 @@ extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64, c
                 let _ = writeln!(g.log.lock().unwrap(), "arg: {name}({s:?}) fs={fs:#x}");
             }
             let a4 = [regs.arg(0), regs.arg(1), regs.arg(2), regs.arg(3)];
+            if matches!(name.as_str(), "strtold" | "strtold_l" | "__strtold_l" | "__strtold_internal") {
+                // long double comes back in st(0): parse as strtod does, then push it on the lifted x87
+                // stack (x87[0] = st(0), values kept as f64 bits like the lifter's x87 model)
+                (recomp_rt_linux::resolve("strtod").1)(&g.rt, &mut regs);
+                let v = regs.xmm[0][0];
+                from_regs(c, &regs);
+                c.x87.copy_within(0..7, 1);
+                c.x87[0] = v;
+                c.gpr[RSP] += 8;
+                return;
+            }
             let stk = |m: &recomp_rt_linux::mem::GuestMem, s: u64| (0..6).map(|i| format!("{:#x}", m.read_u64(s + 8 * i))).collect::<Vec<_>>().join(",");
             let before = if arglog_at(&name, a4[0], a4[1]) { stk(&g.rt.mem, c.gpr[RSP]) } else { String::new() };
             g.rt.invoke(&mut regs, target);
@@ -351,6 +411,7 @@ extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64, c
                 match blk {
                     Some(b) => {
                         note(&format!("longjmp -> {to:#x}"));
+                        IN_SIGNAL.with(|s| s.set(false)); // siglongjmp out of a signal handler
                         (g.resume)(b.as_ptr())
                     }
                     None => stop(&format!("longjmp to {to:#x} via {name}: no saved context for env {env:#x}"), 96),
@@ -556,6 +617,11 @@ fn main() -> Result<()> {
         bail!("LoadLibrary {} failed: error {}", a.lib.display(), unsafe { GetLastError() });
     }
     LIB_BASE.store(lib as u64, Ordering::Relaxed);
+    {
+        let mut info = [0u64; 3];
+        unsafe { K32GetModuleInformation(GetCurrentProcess(), lib as isize, &mut info, 24) };
+        LIB_SIZE.store(info[1] & 0xffff_ffff, Ordering::Relaxed);
+    }
     unsafe { AddVectoredExceptionHandler(1, veh) };
     let sym = |n: &str| -> Result<*mut c_void> {
         let p = unsafe { GetProcAddress(lib, format!("{n}\0").as_ptr()) };

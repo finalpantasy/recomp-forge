@@ -530,3 +530,32 @@ fn host_call_restores_rsp_after_many_guest_callbacks() {
     assert_eq!(r.gpr[RSP], sp);
     assert_eq!(rt.mem.read_u64(sp), 0xabcd);
 }
+
+#[test]
+fn signal_frame_matches_the_glibc_layout() {
+    use crate::sigframe::*;
+    let (rt, r) = rt_with(PathMap::default());
+    let mut gpr = [0u64; 16];
+    for (i, v) in gpr.iter_mut().enumerate() {
+        *v = 0x1000 + i as u64;
+    }
+    gpr[RSP] = r.gpr[RSP];
+    let xmm = [[7u64, 8u64]; 16];
+    let f = write_frame(&rt.mem, &gpr, 0x401234, 0x246, 0x1f80, &xmm, 8, 1, 0x401234, 0).unwrap();
+    assert!(f.sp % 16 == 0 && f.sp < f.info && f.info < f.uc && f.uc + UC_SIZE <= gpr[RSP] - 128);
+    assert_eq!(rt.mem.read_u32(f.info), 8);
+    assert_eq!(rt.mem.read_u32(f.info + 8), 1);
+    assert_eq!(rt.mem.read_u64(f.info + 16), 0x401234);
+    // gregs: REG_R8 = 0, REG_RDI = 8, REG_RAX = 13, REG_RSP = 15, REG_RIP = 16
+    let g = f.uc + UC_MCONTEXT;
+    assert_eq!(rt.mem.read_u64(g), 0x1000 + R8 as u64);
+    assert_eq!(rt.mem.read_u64(g + 8 * 8), 0x1000 + RDI as u64);
+    assert_eq!(rt.mem.read_u64(g + 13 * 8), 0x1000);
+    assert_eq!(rt.mem.read_u64(g + 15 * 8), gpr[RSP]);
+    assert_eq!(rt.mem.read_u64(g + 16 * 8), 0x401234);
+    let fp = rt.mem.read_u64(f.uc + UC_FPREGS_PTR);
+    assert_eq!(rt.mem.read_u32(fp + 24), 0x1f80);
+    assert_eq!(rt.mem.read_u64(fp + 160), 7);
+    let (back, rip, efl) = read_frame(&rt.mem, f.uc);
+    assert_eq!((back, rip, efl), (gpr, 0x401234, 0x246));
+}
