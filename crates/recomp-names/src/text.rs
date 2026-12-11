@@ -58,7 +58,7 @@ fn strip_tags(mut s: &str) -> &str {
         s = s.trim_start();
         if let Some(r) = s.strip_prefix('[') {
             if let Some(e) = r.find(']') {
-                if e <= 40 {
+                if e <= 90 {
                     s = &r[e + 1..];
                     continue;
                 }
@@ -106,6 +106,15 @@ fn take_qualified(s: &str) -> (&str, usize) {
 
 /// Pull a function name out of a log format string. `None` when nothing identifier-like is there.
 pub fn extract_name(s: &str) -> Option<Extracted> {
+    // "[Class::method] message": a tag that is a whole qualified name
+    if let Some(r) = s.trim_start().strip_prefix('[') {
+        if let Some(e) = r.find(']') {
+            let (q, segs) = take_qualified(&r[..e]);
+            if segs >= 2 && q.len() == e && !q.starts_with("std::") {
+                return Some(Extracted { name: q.to_string(), confidence: 0.8, kind: "tag" });
+            }
+        }
+    }
     let rest = strip_tags(s);
     let tagged = rest.len() != s.trim_start().len();
     // 1. a qualified name Class::method anywhere
@@ -119,6 +128,12 @@ pub fn extract_name(s: &str) -> Option<Extracted> {
                 let at_start = i == 0;
                 let followed = rest[i + q.len()..].trim_start();
                 let paren = followed.starts_with('(') || followed.starts_with(':') || followed.is_empty();
+                let before = &rest[..i];
+                let cue = before.ends_with('(') || before.ends_with("- ") || before.ends_with("function ") || before.ends_with("method ");
+                if !at_start && !cue {
+                    i += q.len();
+                    continue;
+                }
                 let conf = if at_start && paren { 0.8 } else if at_start { 0.7 } else { 0.55 };
                 if best.as_ref().is_none_or(|b| conf > b.confidence) {
                     best = Some(Extracted { name: q.to_string(), confidence: conf, kind: "qualified" });
@@ -236,5 +251,17 @@ mod tests {
     fn ident() {
         assert_eq!(c_ident("A::~B"), "A_dtor_B");
         assert_eq!(c_ident("wrap_malloc"), "wrap_malloc");
+    }
+}
+
+#[cfg(test)]
+mod tests2 {
+    use super::*;
+    #[test]
+    fn qualified_rules() {
+        assert_eq!(extract_name("[Foo::bar_baz_qux_one_two_three_four_five_six_seven_eight] x %d").unwrap().name, "Foo::bar_baz_qux_one_two_three_four_five_six_seven_eight");
+        assert!(extract_name("[bus_panel_manager_t] Error creating handle for ui::text_common").is_none());
+        assert_eq!(extract_name("Unsupported method (Foo::bar)").unwrap().name, "Foo::bar");
+        assert!(extract_name("Can not create instance of abstract class ui::button_group.").is_none());
     }
 }

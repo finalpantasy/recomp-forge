@@ -20,6 +20,8 @@ pub struct StrCall {
 pub struct FnScan {
     pub entry: u64,
     pub insns: u32,
+    /// Memory writes through a pointer other than rsp or rbp.
+    pub stores: u32,
     pub calls: Vec<StrCall>,
     /// Distinct string addresses this function loads into registers.
     pub strs: Vec<u64>,
@@ -150,8 +152,14 @@ pub fn scan_function(env: &Env, f: &Function, fx: &mut InstructionInfoFactory) -
                 },
                 _ => {}
             }
-            // Invalidate everything this instruction writes.
-            for u in fx.info(&ins).used_registers() {
+            // Invalidate everything this instruction writes; count stores through non-stack pointers.
+            let info = fx.info(&ins);
+            for m in info.used_memory() {
+                if matches!(m.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite) && !matches!(m.base(), Register::RSP | Register::RBP) {
+                    out.stores += 1;
+                }
+            }
+            for u in info.used_registers() {
                 if matches!(u.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite) {
                     regs.remove(&u.register().full_register());
                 }

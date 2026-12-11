@@ -321,7 +321,7 @@ pub fn run(img: &Image, prog: &Program, rtti: Option<&Rtti>, sigs: &[Db], opts: 
                 conf: c,
                 rule: R_LOG,
                 rank: 3,
-                evidence: format!("{} of {} string(s) passed to logger {:#x} ({} name): \"{}\"", cnt, distinct, lg, kind, txt),
+                evidence: format!("{} log call(s) carry this name ({} distinct name(s) in the function), logger {:#x}, {} form: \"{}\"", cnt, distinct, lg, kind, txt),
             });
         }
     }
@@ -342,7 +342,9 @@ pub fn run(img: &Image, prog: &Program, rtti: Option<&Rtti>, sigs: &[Db], opts: 
         }
         targets.sort_unstable();
         targets.dedup();
-        if indirect || targets.len() != 1 {
+        let ncalls = f.blocks.iter().flat_map(|b| &b.edges).filter(|e| matches!(e.kind, EdgeKind::Call | EdgeKind::TailCall | EdgeKind::NoReturnCall)).count();
+        let stores = idx.get(&f.entry.0).map_or(0, |&i| scans[i].stores);
+        if indirect || targets.len() != 1 || ncalls != 1 || stores != 0 {
             continue;
         }
         let Some(imp) = idx.get(&targets[0]).and_then(|&i| prog.functions[i].name.as_deref()).filter(|n| n.contains("@plt")) else { continue };
@@ -352,7 +354,7 @@ pub fn run(img: &Image, prog: &Program, rtti: Option<&Rtti>, sigs: &[Db], opts: 
             continue;
         }
         let tail = f.blocks.iter().flat_map(|b| &b.edges).any(|e| e.kind == EdgeKind::TailCall);
-        let conf = if bytes <= 16 && tail { 0.85 } else if bytes <= 32 { 0.7 } else { 0.55 };
+        let conf = if !tail { 0.4 } else if bytes <= 16 { 0.85 } else if bytes <= 32 { 0.7 } else { 0.55 };
         cands.push(Cand {
             addr: f.entry.0,
             name: format!("wrap_{imp}"),
@@ -427,7 +429,7 @@ pub fn run(img: &Image, prog: &Program, rtti: Option<&Rtti>, sigs: &[Db], opts: 
             continue;
         }
         let Some(d) = distinctive(s) else { continue };
-        let src = |n: u64| win.get(&n).filter(|(c, _)| c.conf >= 0.6 && c.rule != R_WRAP && c.rule != R_PROP);
+        let src = |n: u64| win.get(&n).filter(|(c, _)| c.conf >= 0.75 && c.rule != R_WRAP && c.rule != R_PROP);
         let callers = g.callers.get(&a).map(|v| v.as_slice()).unwrap_or(&[]);
         let callees = g.callees.get(&a).map(|v| v.as_slice()).unwrap_or(&[]);
         if callers.len() == 1 {
