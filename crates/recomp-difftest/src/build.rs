@@ -14,13 +14,23 @@ RF_EXPORT uint64_t rf_unh_count = 0;
 RF_EXPORT uint64_t rf_unh_last = 0;
 uint64_t rf_oob_count = 0;
 uint8_t rf_dummy[64];
-void rf_dispatch(GuestRegsX64 *r, GuestMem *m, uint64_t target) { (void)r; (void)m; rf_unh_count++; rf_unh_last = target; }
-void rf_unhandled(GuestRegsX64 *r, GuestMem *m, uint64_t addr, uint32_t word) { (void)r; (void)m; (void)word; rf_unh_count++; rf_unh_last = addr; }
-uint64_t rf_seg_base(GuestRegsX64 *r, int seg) { (void)r; (void)seg; rf_unh_count++; return 0; }
-void rf_cpuid(GuestRegsX64 *r) { (void)r; rf_unh_count++; }
-void rf_syscall(GuestRegsX64 *r) { (void)r; rf_unh_count++; }
-void rf_rdtsc(GuestRegsX64 *r) { (void)r; rf_unh_count++; }
-void rf_xgetbv(GuestRegsX64 *r) { (void)r; rf_unh_count++; }
+/* An unmodeled hook or an out-of-window access ends the run (longjmp out of the lifted code), so the
+   lifted code never keeps executing on state it could not compute. */
+static void *rf_jb[5];
+static int rf_jb_on = 0;
+static void rf_stop(void) { if (rf_jb_on) { rf_jb_on = 0; __builtin_longjmp(rf_jb, 1); } }
+void rf_oob_abort(void) { rf_oob_count++; rf_stop(); }
+RF_EXPORT int rf_call(RfFn f, GuestRegsX64 *r, GuestMem *m) {
+  if (__builtin_setjmp(rf_jb) == 0) { rf_jb_on = 1; f(r, m); rf_jb_on = 0; return 0; }
+  rf_jb_on = 0; return 1;
+}
+void rf_dispatch(GuestRegsX64 *r, GuestMem *m, uint64_t target) { (void)r; (void)m; rf_unh_count++; rf_unh_last = target; rf_stop(); }
+void rf_unhandled(GuestRegsX64 *r, GuestMem *m, uint64_t addr, uint32_t word) { (void)r; (void)m; (void)word; rf_unh_count++; rf_unh_last = addr; rf_stop(); }
+uint64_t rf_seg_base(GuestRegsX64 *r, int seg) { (void)r; (void)seg; rf_unh_count++; rf_stop(); return 0; }
+void rf_cpuid(GuestRegsX64 *r) { (void)r; rf_unh_count++; rf_stop(); }
+void rf_syscall(GuestRegsX64 *r) { (void)r; rf_unh_count++; rf_stop(); }
+void rf_rdtsc(GuestRegsX64 *r) { (void)r; rf_unh_count++; rf_stop(); }
+void rf_xgetbv(GuestRegsX64 *r) { (void)r; rf_unh_count++; rf_stop(); }
 "#;
 
 pub const DEFAULT_CC: &str = "A:/dev/toolchains/llvm-mingw/bin/x86_64-w64-mingw32-clang.exe";
@@ -61,7 +71,7 @@ pub fn lift_to_dir(img: &Image, prog: &Program, dir: &Path, shards: usize) -> Re
     if !header.contains(plain) {
         bail!("recomp_rt.h changed: rf_host not found, update recomp-difftest/src/build.rs");
     }
-    let checked = "extern RF_EXPORT uint64_t rf_oob_count;\nextern uint8_t rf_dummy[64];\nstatic inline uint8_t *rf_host(GuestMem *m, uint64_t a) { uint64_t o = a - m->guest_base; if (o > m->size - 64) { rf_oob_count++; return rf_dummy; } return m->base + o; }";
+    let checked = "extern RF_EXPORT uint64_t rf_oob_count;\nextern uint8_t rf_dummy[64];\nvoid rf_oob_abort(void);\nRF_EXPORT int rf_call(RfFn f, GuestRegsX64 *r, GuestMem *m);\nstatic inline uint8_t *rf_host(GuestMem *m, uint64_t a) { uint64_t o = a - m->guest_base; if (o > m->size - 64) { rf_oob_abort(); return rf_dummy; } return m->base + o; }";
     std::fs::write(dir.join("recomp_rt.h"), header.replacen(plain, checked, 1))?;
     let opts = c_backend::ShardOpts {
         shards,

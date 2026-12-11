@@ -129,7 +129,7 @@ impl Rig {
         // Heap and stack zone follow the image with no gap, so every byte a run can reach is reset and compared.
         let heap = img_hi;
         let stack_top = heap + HEAP_SIZE + STACK_ZONE;
-        let sentinel = stack_top + PAGE;
+        let sentinel = stack_top;
         let hi = sentinel + PAGE;
         let mut cand = vec![0u8; (hi - lo) as usize];
         let mut rw = vec![];
@@ -287,6 +287,8 @@ impl Rig {
     fn load_state(&mut self, inp: &Input) -> Result<()> {
         let (h, s) = (self.heap, self.stack_top - STACK_ZONE);
         self.put(h, &inp.heap)?;
+        let sentinel = self.sentinel;
+        self.put(sentinel, &[0u8; PAGE as usize])?;
         self.put(s, &inp.stack)
     }
 
@@ -368,7 +370,7 @@ impl Rig {
         if (want.mxcsr ^ got.mxcsr) & 0xFFC0 != 0 {
             diffs.push(Diff { loc: "mxcsr".into(), tier: 1, expect: hx(want.mxcsr), got: hx(got.mxcsr) });
         }
-        let mut regions: Vec<(u64, usize)> = vec![(self.heap, HEAP_SIZE as usize), (self.stack_top - STACK_ZONE, STACK_ZONE as usize)];
+        let mut regions: Vec<(u64, usize)> = vec![(self.heap, HEAP_SIZE as usize), (self.stack_top - STACK_ZONE, STACK_ZONE as usize), (self.sentinel, PAGE as usize)];
         for &p in dirty {
             regions.push((p * PAGE, PAGE as usize));
         }
@@ -395,6 +397,7 @@ impl Rig {
         let sym = format!("f_{:x}\0", s.entry);
         let f: RawFn = unsafe { *self.lib.get::<RawFn>(sym.as_bytes()).with_context(|| format!("symbol f_{:x}", s.entry))? };
         let unh: *mut u64 = unsafe { *self.lib.get::<*mut u64>(b"rf_unh_count\0").context("rf_unh_count")? };
+        let call: unsafe extern "C" fn(RawFn, *mut Regs, *mut Mem) -> i32 = unsafe { *self.lib.get(b"rf_call\0").context("rf_call")? };
         let oob: *mut u64 = unsafe { *self.lib.get::<*mut u64>(b"rf_oob_count\0").context("rf_oob_count")? };
         let mut oob_runs = 0u32;
         let mut ever_dirty: BTreeSet<u64> = BTreeSet::new();
@@ -433,7 +436,7 @@ impl Rig {
             unsafe {
                 *unh = 0;
                 *oob = 0;
-                f(&mut regs, &mut mem);
+                call(f, &mut regs, &mut mem);
             }
             res.runs += 1;
             if unsafe { *oob } > 0 {
@@ -457,6 +460,13 @@ impl Rig {
             }
             if !diffs.is_empty() && (first_bad.is_none() || (diffs.iter().any(|d| d.tier == 1) && first_bad.as_ref().unwrap().1.iter().all(|d| d.tier != 1))) {
                 first_bad = Some((idx - 1, diffs));
+            }
+        }
+        if std::env::var_os("RF_CHECK_IMAGE").is_some() {
+            let mut v = vec![0u8; self.orig.len()];
+            ue(self.uc.mem_read(self.lo, &mut v), "mem_read image")?;
+            if let Some(k) = v.iter().zip(&self.orig).position(|(a, b)| a != b) {
+                res.note = format!("{} image byte(s) in Unicorn differ from pristine, first at {:#x}", v.iter().zip(&self.orig).filter(|(a, b)| a != b).count(), self.lo + k as u64);
             }
         }
         // Stray writes: image pages the lifted code changed that the original never wrote.
@@ -504,7 +514,9 @@ impl Rig {
 
     fn scan_stray(&self) -> Vec<u64> {
         let mut out = vec![];
-        for &(a, b) in &self.rw {
+        // The whole image, not only writable sections: the original (RWX in Unicorn) is allowed to write
+        // anywhere, and a write only the lifted code makes would leak into later functions.
+        for &(a, b) in &[(self.lo, self.img_hi)] {
             let mut p = a / PAGE;
             while p * PAGE < b {
                 let pa = p * PAGE;

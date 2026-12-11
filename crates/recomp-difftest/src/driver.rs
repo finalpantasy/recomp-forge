@@ -47,6 +47,11 @@ pub fn worker_main(o: &RunOpts, stride: usize, offset: usize, start: usize) -> R
         };
         writeln!(out, "R {}", serde_json::to_string(&r)?)?;
         out.flush()?;
+        if r.status == Status::Unhandled {
+            // The lifted code ran on past an instruction it does not model; start the next function
+            // from a fresh emulator and window rather than trust what that run left behind.
+            rig = Rig::new(&img, &o.dll)?;
+        }
         i += stride;
     }
     writeln!(out, "D")?;
