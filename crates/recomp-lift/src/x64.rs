@@ -61,6 +61,13 @@ pub const XMM0: u8 = 23;
 /// MXCSR (`GuestRegsX64.mxcsr`). Read and written only by LDMXCSR/STMXCSR: every SSE op is
 /// lifted for the reset value 0x1F80 (round to nearest even, exceptions masked, no FTZ/DAZ).
 pub const MXCSR: u8 = 55;
+/// Pseudo-registers for the FS and GS segment bases: read-only, never written by lifted code. The C backend
+/// emits a read as `rf_seg_base(r, 0)` (FS) or `rf_seg_base(r, 1)` (GS); the runtime (the HLE layer) owns the value.
+pub const FS_BASE: u8 = 56;
+pub const GS_BASE: u8 = 57;
+/// `Op::Unhandled` word that marks a lifted `cpuid`: the C backend emits `rf_cpuid(r)` for it. (The bytes `0F A2 0F A2`
+/// are two cpuids, so no instruction that is still unhandled can carry this word.)
+pub const CPUID_WORD: u32 = 0xA20F_A20F;
 
 /// IR register of the low (`hi == false`) or high half of xmm<n>.
 pub fn xreg(n: u32, hi: bool) -> u8 {
@@ -312,11 +319,24 @@ impl Xb {
 
     // ------------------------------------------------------------ operands
 
-    /// Effective address of the memory operand (64-bit addressing, no FS/GS).
+    /// Effective address of the memory operand (64-bit addressing; FS/GS add the runtime segment base).
     fn ea(&mut self, ins: &Instruction) -> Option<Val> {
-        if ins.segment_prefix() != Register::None {
-            return None;
-        }
+        let a = self.ea_noseg(ins)?;
+        Some(match ins.segment_prefix() {
+            Register::FS => {
+                let b = self.rd(FS_BASE);
+                self.add(b, a)
+            }
+            Register::GS => {
+                let b = self.rd(GS_BASE);
+                self.add(b, a)
+            }
+            _ => a,
+        })
+    }
+
+    /// The offset part of the memory operand, segment ignored (LEA, and ES/CS/SS/DS in 64-bit mode).
+    fn ea_noseg(&mut self, ins: &Instruction) -> Option<Val> {
         if ins.is_ip_rel_memory_operand() {
             return Some(Val::C(ins.ip_rel_memory_address()));
         }
@@ -622,6 +642,9 @@ impl Xb {
         }
         match mn {
             M::Nop | M::Endbr64 | M::Pause | M::Prefetchnta | M::Prefetcht0 | M::Prefetcht1 | M::Prefetcht2 | M::Prefetchw | M::Lfence | M::Mfence | M::Sfence => {}
+            M::Cpuid => {
+                self.push(Op::Unhandled { addr: ins.ip(), word: CPUID_WORD });
+            }
             M::Mov | M::Movnti => {
                 let d = self.opnd(ins, 0)?;
                 let bits = osize(d, ins)?;
@@ -645,7 +668,7 @@ impl Xb {
                 if ins.op_kind(1) != OpKind::Memory {
                     return None;
                 }
-                let a = self.ea(ins)?;
+                let a = self.ea_noseg(ins)?;
                 let a = self.and(a, mask(bits));
                 self.write(d, a);
             }
@@ -1570,7 +1593,11 @@ pub fn render_operands(ins: &Instruction) -> Option<String> {
                         m += &format!("+0x{d:x}");
                     }
                 }
-                format!("{kw}[{m}]")
+                let seg = match ins.segment_prefix() {
+                    s @ (Register::FS | Register::GS) if ins.mnemonic() != Mnemonic::Lea => format!("{}:", format!("{s:?}").to_lowercase()),
+                    _ => String::new(),
+                };
+                format!("{kw}{seg}[{m}]")
             }
             _ => return None,
         };

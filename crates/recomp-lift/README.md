@@ -163,7 +163,7 @@ imul (1/2/3 operands)/mul/div/idiv (#DE and 128-bit dividends branch to `rf_unha
 shl/sal/shr/sar/rol/ror (imm and cl, x86 count masking and flag rules), bt/bts/btr/btc,
 bsf/bsr/tzcnt/lzcnt/popcnt, bswap, cmovcc/setcc/jcc/jmp/call/ret/push/pop/leave,
 cbw/cwde/cdqe/cwd/cdq/cqo, xchg, nop/endbr64/pause/prefetch, [rep] movs/stos b/w/d/q (DF = 0).
-Not handled: SSE/AVX, atomics (xadd, cmpxchg), shld/shrd, int3/ud2, FS/GS and 32-bit addressing.
+Not handled: SSE/AVX, atomics (xadd, cmpxchg), shld/shrd, int3/ud2, and 32-bit addressing (FS/GS moves and cpuid are lifted as runtime hooks, see below).
 
 Verification: `tests/x64_oracle.rs` (40 C functions, clang `--target=x86_64-w64-mingw32` at -O2
 and -O1, recomp-cfg Program, lifted C rebuilt as a host DLL, 2,000 Unicorn inputs each, rflags
@@ -180,3 +180,43 @@ lifter edits: `rcp_ss` and `ps_ops` (rcpss/rcpps/rsqrtps return a CPU-vendor-spe
 
 `recomp-lift <pe> --program <json> --stats-only --top-unhandled 25` prints coverage without
 writing source.
+
+## Whole-game builds (x86-64 C, `--shards`)
+
+```
+recomp-lift game.exe --program prog.json --shards 200 --export-entry --emit-build ninja -o out/
+cd out && ninja          # protos.pch, every unit, link -> lifted.dll
+```
+
+Output: `recomp_rt.h`, `protos.h`, `dispatch.c`, `unit_NNNN.c` and (with `--emit-build ninja`) `build.ninja`.
+
+- **Symbols.** Every `f_*` is `RF_HIDDEN` (`visibility("hidden")`) unless chosen: `--export a,b,c` (hex or
+  decimal guest entries, repeatable), `--export-entry` (the image entry), or `--export-all` (the old
+  behavior; a PE export table caps at 65,535 names, so a whole game needs the default). The dispatch
+  table is always exported (`rf_dispatch_table`, `rf_dispatch_count`, `rf_lookup`). No
+  `--exclude-all-symbols` is needed at link time.
+- **Dispatch.** `dispatch.c` holds a sorted `{addr, fnptr}` array and `RfFn rf_lookup(uint64_t addr)`
+  (binary search, NULL when the address is not a lifted entry). A runtime's `rf_dispatch` calls it to
+  resolve indirect calls without any symbol export.
+- **Shards.** `--shards N` makes N units for ordinary functions, balanced by estimated compile cost
+  (largest first into the lightest unit; cost = lines x (1 + lines/3000), so long functions weigh more
+  than their line count). A function of at least `--big-fn-lines` emitted lines (default 5000, 0 = off)
+  gets a unit of its own, added to the N. `--big-fn-optnone` marks those functions
+  `optnone, noinline`, so the compiler skips their optimization passes (they dominate the tail).
+  The summary line on stderr prints unit count, big-unit count, max and mean cost.
+- **Precompiled `protos.h`.** It declares every function, so every unit parses it. Precompile once:
+  `clang <flags> -x c-header protos.h -o protos.pch`, then each unit:
+  `clang <same flags> -include-pch protos.pch -c unit_0000.c`. `protos.h` has an include guard, so the
+  `#include "protos.h"` inside the unit is skipped. The flags must match between the two steps.
+  `--emit-build ninja` writes this flow as `build.ninja` (`--build-cc`, `--build-cflags`; default
+  `x86_64-w64-mingw32-clang`, `-O1 -w`) with a response-file link into `lifted.dll`.
+- **Runtime hooks (HLE layer, later).** FS/GS-prefixed memory operands lift to
+  `rf_seg_base(r, 0|1) + offset` (0 = FS, 1 = GS; read as the IR pseudo-registers `FS_BASE` and
+  `GS_BASE`, never written by lifted code). `cpuid` lifts to `rf_cpuid(r)` (reads rax and rcx, writes
+  rax, rbx, rcx, rdx; an `Op::Unhandled` with `x64::CPUID_WORD`, so every register is treated as
+  clobbered around it). Both are declared in `recomp_rt.h` and must be provided by the runtime; the
+  HLE layer will own them (TEB/TLS reads such as `gs:[0x58]` need a modelled TEB). A runtime stub
+  that returns 0 and does nothing is enough to link. `lea` ignores segment prefixes, as hardware does.
+- **Tests.** `tests/x64_scale.rs`: shard balance, big-function isolation and hidden symbols,
+  segment moves and cpuid against a stub runtime, and the x64 oracle corpus built as five-plus units
+  with PCH, linked with exactly the chosen exports and diffed against Unicorn.
