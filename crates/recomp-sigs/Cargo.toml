@@ -18,6 +18,8 @@ serde_json.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 object.workspace = true
+flate2 = "1"
+iced-x86 = { workspace = true, features = ["op_code_info"] }
 
 [dev-dependencies]
 rand.workspace = true
