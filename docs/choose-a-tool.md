@@ -77,4 +77,5 @@ The table below is the same one `recomp-forge tools --markdown` prints.
 | `recomp-difftest` | verify | Run thousands of lifted functions against the original code in Unicorn; rank mismatches. | Checking lifter correctness on a real binary (x86-64 ELF). |
 | `recomp-oracle` | verify | Diff one function against its recompiled version on random inputs, with shrinking. | One function is suspect. |
 | `recomp-e2e` | verify | Test-only: the whole Switch pipeline on a generated corpus, checked against Unicorn. | Seeing the Switch path work end to end; regression check. |
+| `recomp-names` | analysis | Name stripped functions from RTTI vtables, log and assert strings, import wrappers and call-graph propagation, with confidence and evidence. | The binary has no symbols and you want readable names. |
 | `recomp-mcp` | agent | MCP server: functions, xrefs, strings, disassembly, lifted C, RTTI, coverage for AI agents. | You want an AI agent to explore a binary. |

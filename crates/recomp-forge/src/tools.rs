@@ -35,6 +35,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "recomp-difftest", group: "verify", purpose: "Run thousands of lifted functions against the original code in Unicorn; rank mismatches.", when: "Checking lifter correctness on a real binary (x86-64 ELF)." },
     Tool { name: "recomp-oracle", group: "verify", purpose: "Diff one function against its recompiled version on random inputs, with shrinking.", when: "One function is suspect." },
     Tool { name: "recomp-e2e", group: "verify", purpose: "Test-only: the whole Switch pipeline on a generated corpus, checked against Unicorn.", when: "Seeing the Switch path work end to end; regression check." },
+    Tool { name: "recomp-names", group: "analysis", purpose: "Name stripped functions from RTTI vtables, log and assert strings, import wrappers and call-graph propagation, with confidence and evidence.", when: "The binary has no symbols and you want readable names." },
     Tool { name: "recomp-mcp", group: "agent", purpose: "MCP server: functions, xrefs, strings, disassembly, lifted C, RTTI, coverage for AI agents.", when: "You want an AI agent to explore a binary." },
 ];
 

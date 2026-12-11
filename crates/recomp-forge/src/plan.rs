@@ -65,7 +65,7 @@ pub fn plan(r: &Report) -> Plan {
         }
         "pe32" | "pe32+" if r.arch == "x86_64" || r.arch == "x86" => {
             p.verdict = "recompile-pe".into();
-            p.status = "coming".into();
+            p.status = if r.arch == "x86_64" { "partial" } else { "coming" }.into();
             p.summary = format!(
                 "Windows {} PE. recomp-boot-pe runs x86-64 PE guests on Windows (imports bind to the host DLLs); 32-bit PE has no runtime yet. Lift through C: recomp-clift build uses the System V register model, which is wrong for Win64 code.",
                 r.arch

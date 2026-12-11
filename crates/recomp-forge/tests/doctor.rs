@@ -149,7 +149,7 @@ fn run(b: &[u8]) -> recomp_forge::Doctor {
 }
 
 #[test]
-fn plain_pe_is_coming_with_imports_summarized() {
+fn plain_pe_is_partial_with_imports_summarized() {
     let pe = build_pe(
         vec![sec(".text", text(), CODE), sec(".data", b"steam_api64.dll\0fmodstudio.dll\0".to_vec(), DATA)],
         &[("D3D11.dll", &["D3D11CreateDevice"]), ("KERNEL32.dll", &["ExitProcess", "GetTickCount"])],
@@ -165,7 +165,7 @@ fn plain_pe_is_coming_with_imports_summarized() {
     assert!(d.report.services.contains(&"Steamworks".to_string()));
     assert!(d.report.protections.is_empty(), "{:?}", d.report.protections);
     assert_eq!(d.plan.verdict, "recompile-pe");
-    assert_eq!(d.plan.status, "coming");
+    assert_eq!(d.plan.status, "partial");
     assert!(d.plan.steps.iter().any(|s| s.cmd.starts_with("recomp-cfg fixture.bin")));
 }
 
