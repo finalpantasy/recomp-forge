@@ -27,6 +27,10 @@ Output in `<out>`: `selection.json`, `build/` (lifted C, DLL), `results.jsonl`, 
   would not.
 - Suspect instruction: the last original instruction that wrote the first differing register or
   byte, found by tracing the original run of the failing input. It marks where the value is produced.
+- `--backend clift` builds the same DLL from `recomp-clift` objects instead of lifted C: the
+  shipped Native ABI with register promotion and native SSE add/sub/mul/div, plus bounds-checked
+  guest memory (`rf_oob_abort`) and the Unicorn NaN pick for two-NaN SSE operands. Selection,
+  inputs, tiers and report format are the same as `--backend c`.
 - Needs: mingw clang (`RECOMP_CLANG_DIR`, PATH, or `--cc`) and the Unicorn build setup from
   `crates/recomp-oracle/BUILDING.md`. The test `tests/synthetic.rs` skips without clang.
 

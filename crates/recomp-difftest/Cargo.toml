@@ -12,6 +12,7 @@ publish = false
 [dependencies]
 recomp-core.workspace = true
 recomp-lift = { path = "../recomp-lift" }
+recomp-clift = { path = "../recomp-clift" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
