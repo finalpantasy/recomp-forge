@@ -324,6 +324,7 @@ fn pointer_array(name: &str) -> Option<(usize, usize)> {
 /// Commands with nested guest pointers or mapped memory, when guest and host addresses differ.
 fn special_translated(rt: &Arc<Runtime>, r: &mut Regs, name: &str, target: usize) -> bool {
     let mut a = pool::read_args(rt, r, "");
+    untranslate_ints(rt, r, name, &mut a);
     let raw = [r.arg(0), r.arg(1), r.arg(2), r.arg(3), r.arg(4), r.arg(5)];
     if let Some(v) = crate::glmap::special(rt, name, target, &a, &raw) {
         r.set_ret(v);
@@ -341,4 +342,82 @@ fn special_translated(rt: &Arc<Runtime>, r: &mut Regs, name: &str, target: usize
 /// Guest value of integer argument `i` (register or stack), untranslated.
 fn raw_arg(rt: &Runtime, r: &Regs, i: usize) -> u64 {
     if i < 6 { r.arg(i) } else { rt.mem.read_u64(r.rsp() + 8 + 8 * (i as u64 - 6)) }
+}
+
+/// Integer arguments (by position) that `read_args` must not treat as guest pointers: sizes,
+/// offsets and timeouts (GLsizeiptr, GLintptr, GLuint64). The generic reader maps any value inside
+/// the guest range to a host pointer, and with the guest range starting at 4 MiB a 5 MiB buffer
+/// length became a host address (glMapBufferRange then failed with GL_OUT_OF_MEMORY).
+fn int_args(name: &str) -> &'static [usize] {
+    match name {
+        "glBufferData" | "glNamedBufferData" | "glBufferStorage" | "glNamedBufferStorage" => &[1],
+        "glBufferSubData" | "glNamedBufferSubData" | "glGetBufferSubData" | "glGetNamedBufferSubData" | "glMapBufferRange"
+        | "glMapNamedBufferRange" | "glFlushMappedBufferRange" | "glFlushMappedNamedBufferRange" | "glInvalidateBufferSubData" => &[1, 2],
+        "glCopyBufferSubData" | "glCopyNamedBufferSubData" => &[2, 3, 4],
+        "glBindBufferRange" | "glTexBufferRange" | "glTextureBufferRange" => &[3, 4],
+        "glBindVertexBuffer" => &[2],
+        "glVertexArrayVertexBuffer" => &[3],
+        "glClientWaitSync" | "glWaitSync" => &[2],
+        "glClearBufferSubData" | "glClearNamedBufferSubData" => &[2, 3],
+        "glDispatchComputeIndirect" => &[0],
+        "glMultiDrawArraysIndirectCount" => &[2],
+        "glMultiDrawElementsIndirectCount" => &[3],
+        _ => &[],
+    }
+}
+
+/// Pointer arguments that are byte offsets when a buffer is bound to the named binding point
+/// (GL_ELEMENT_ARRAY_BUFFER, GL_DRAW_INDIRECT_BUFFER, GL_ARRAY_BUFFER, pixel pack/unpack).
+fn offset_arg(name: &str) -> Option<(usize, u32)> {
+    const ELEM: u32 = 0x8895;
+    const INDIRECT: u32 = 0x8F43;
+    const ARRAY: u32 = 0x8894;
+    const PACK: u32 = 0x88ED;
+    const UNPACK: u32 = 0x88EF;
+    Some(match name {
+        "glDrawElements" | "glDrawElementsInstanced" | "glDrawElementsBaseVertex" | "glDrawElementsInstancedBaseVertex"
+        | "glDrawElementsInstancedBaseInstance" | "glDrawElementsInstancedBaseVertexBaseInstance" => (3, ELEM),
+        "glDrawRangeElements" | "glDrawRangeElementsBaseVertex" => (5, ELEM),
+        "glDrawArraysIndirect" | "glMultiDrawArraysIndirect" | "glMultiDrawArraysIndirectCount" => (1, INDIRECT),
+        "glDrawElementsIndirect" | "glMultiDrawElementsIndirect" | "glMultiDrawElementsIndirectCount" => (2, INDIRECT),
+        "glVertexAttribPointer" => (5, ARRAY),
+        "glVertexAttribIPointer" | "glVertexAttribLPointer" => (4, ARRAY),
+        "glTexImage2D" | "glTexSubImage2D" | "glTextureSubImage2D" | "glCompressedTexSubImage2D" | "glCompressedTextureSubImage2D" => (8, UNPACK),
+        "glTexImage3D" | "glCompressedTexImage3D" => (9, UNPACK),
+        "glTexSubImage3D" | "glTextureSubImage3D" | "glCompressedTexSubImage3D" | "glCompressedTextureSubImage3D" => (10, UNPACK),
+        "glCompressedTexImage2D" => (7, UNPACK),
+        "glTexImage1D" | "glTexSubImage1D" => (7, UNPACK),
+        "glReadPixels" => (6, PACK),
+        "glGetTexImage" => (4, PACK),
+        "glGetCompressedTexImage" => (2, PACK),
+        _ => return None,
+    })
+}
+
+fn bound(binding: u32) -> bool {
+    let p = resolve_proc("glGetIntegerv");
+    if p == 0 {
+        return false;
+    }
+    let mut v = 0i32;
+    let mut a = [0u64; pool::SLOTS];
+    a[0] = binding as u64;
+    a[1] = &mut v as *mut i32 as u64;
+    unsafe { pool::call_win64(p, &a, false) };
+    v != 0
+}
+
+/// Put back the untranslated guest value of integer-typed (and bound-buffer offset) arguments.
+pub fn untranslate_ints(rt: &Runtime, r: &Regs, name: &str, a: &mut [u64; pool::SLOTS]) {
+    if crate::cb::identity(rt) {
+        return;
+    }
+    for &i in int_args(name) {
+        a[i] = raw_arg(rt, r, i);
+    }
+    if let Some((i, binding)) = offset_arg(name) {
+        if bound(binding) {
+            a[i] = raw_arg(rt, r, i);
+        }
+    }
 }

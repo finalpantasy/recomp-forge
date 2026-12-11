@@ -64,7 +64,13 @@ pub fn pool_thunk<const N: usize>(rt: &Arc<Runtime>, r: &mut Regs) {
             return;
         }
     }
-    let ret = forward(rt, r, t, e.sig);
+    let ret = if name.starts_with("vk") {
+        forward(rt, r, t, e.sig)
+    } else {
+        let mut a = read_args(rt, r, e.sig);
+        crate::gl::untranslate_ints(rt, r, name, &mut a);
+        unsafe { call_win64(t, &a, matches!(e.sig.as_bytes().first(), Some(b'f' | b'd'))) }
+    };
     if !name.starts_with("vk") {
         crate::glmap::after(rt, name);
     }

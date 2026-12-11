@@ -254,6 +254,22 @@ fn xin_screens(rt: &Arc<Runtime>, r: &mut Regs) {
     r.set_ret(p);
 }
 
+/// `XRRGetProviderResources(dpy, window)`: XRRProviderResources { Time timestamp; int nproviders;
+/// RRProvider *providers; } with no providers (the Windows driver does the GPU routing; there is no
+/// offload or sink provider to report).
+fn provider_resources(rt: &Arc<Runtime>, r: &mut Regs) {
+    let p = alloc(rt, 32);
+    w64(rt, p, 1);
+    w32(rt, p + 8, 0);
+    w64(rt, p + 16, alloc(rt, 16));
+    r.set_ret(p);
+}
+
+/// `XRRGetProviderInfo`: never asked for when there are no providers; null like a bad provider id.
+fn provider_info(_rt: &Arc<Runtime>, r: &mut Regs) {
+    r.set_ret(0);
+}
+
 pub fn lookup(name: &str) -> Option<HostFn> {
     Some(match name {
         "XRRQueryExtension" | "XineramaQueryExtension" => query_extension,
@@ -266,6 +282,9 @@ pub fn lookup(name: &str) -> Option<HostFn> {
         "XRRFreeScreenResources" | "XRRFreeOutputInfo" | "XRRFreeCrtcInfo" | "XRRSelectInput" => zero,
         "XineramaIsActive" => xin_active,
         "XineramaQueryScreens" => xin_screens,
+        "XRRGetProviderResources" => provider_resources,
+        "XRRGetProviderInfo" => provider_info,
+        "XRRFreeProviderResources" | "XRRFreeProviderInfo" => zero,
         _ => return None,
     })
 }

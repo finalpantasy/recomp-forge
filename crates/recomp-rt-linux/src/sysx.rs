@@ -315,7 +315,11 @@ pub fn map_alloc(rt: &Runtime, len: u64) -> Option<u64> {
             return Some(s);
         }
     }
-    rt.mem.arena_alloc(len, PAGE)
+    if len >= crate::mem::GuestMem::LAZY_MIN {
+        rt.mem.arena_reserve(len, 1 << 16)
+    } else {
+        rt.mem.arena_alloc(len, PAGE)
+    }
 }
 
 /// munmap(2): the range is zeroed and goes back to the mmap free list (coalesced).
@@ -327,8 +331,11 @@ pub fn sys_munmap(rt: &Runtime, addr: u64, len: u64) -> i64 {
     if addr < rt.mem.arena_start || !rt.mem.contains(addr, len) {
         return -sc::EINVAL;
     }
-    if let Some(p) = rt.mem.ptr(addr, len) {
-        unsafe { std::ptr::write_bytes(p, 0, len as usize) };
+    // big ranges are decommitted (zero on next touch, no commit charge); small ones zeroed in place
+    if !(len >= crate::mem::GuestMem::LAZY_MIN && rt.mem.decommit(addr, len)) {
+        if let Some(p) = rt.mem.ptr(addr, len) {
+            unsafe { std::ptr::write_bytes(p, 0, len as usize) };
+        }
     }
     let (mut s, mut e) = (addr, addr + len);
     let mut f = rt.x.mmap_free.lock().unwrap();
