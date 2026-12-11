@@ -89,7 +89,12 @@ fn cases() -> Vec<(&'static str, String, usize, usize)> {
             0,
         ),
         ("ld1x4_copy", buf(64, "") + &buf(64, ""), 0, 0),
-        ("ld1x2x3_xor", buf(48, "") + &buf(64, "") + &buf(64, ""), 0, 0),
+        (
+            "ld1x2x3_xor",
+            buf(48, "") + &buf(64, "") + &buf(64, ""),
+            0,
+            0,
+        ),
         ("ld1x4_loop", buf(64, "") + &buf(256, ""), 0, 0),
         ("vec_shuffle", buf(16, "") + &buf(32, "f32"), 0, 0),
         ("hsum", buf(16, "f32"), 0, 1),

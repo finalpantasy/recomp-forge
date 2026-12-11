@@ -400,8 +400,16 @@ macro_rules! fp_width {
                 }
                 FpOp::XToInt { bits, trunc } => {
                     let x = fa as f64;
-                    let v = if trunc { x.trunc() } else { x.round_ties_even() };
-                    let lim = if bits == 64 { 9223372036854775808.0 } else { 2147483648.0 };
+                    let v = if trunc {
+                        x.trunc()
+                    } else {
+                        x.round_ties_even()
+                    };
+                    let lim = if bits == 64 {
+                        9223372036854775808.0
+                    } else {
+                        2147483648.0
+                    };
                     let ind = if bits == 64 { 1u64 << 63 } else { 0x8000_0000 };
                     if v.is_nan() || v >= lim || v < -lim {
                         ind
@@ -463,14 +471,18 @@ fn rsqrt_step_round(x: f64, y: f64, is32: bool) -> f64 {
 
 /// x86 DIV/IDIV r/m64 on the 128-bit dividend `hi:lo` (see [`FpOp::Div128`]).
 fn div128(op: FpOp, hi: u64, lo: u64, d: u64) -> u64 {
-    let FpOp::Div128 { signed, part } = op else { return 0 };
+    let FpOp::Div128 { signed, part } = op else {
+        return 0;
+    };
     if d == 0 {
         return (part == 2) as u64;
     }
     let n = (hi as u128) << 64 | lo as u128;
     if signed {
         let (n, dv) = (n as i128, d as i64 as i128);
-        let Some(q) = n.checked_div(dv) else { return (part == 2) as u64 };
+        let Some(q) = n.checked_div(dv) else {
+            return (part == 2) as u64;
+        };
         let fault = q < i64::MIN as i128 || q > i64::MAX as i128;
         match part {
             2 => fault as u64,

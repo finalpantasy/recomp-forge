@@ -112,7 +112,9 @@ pub fn lift_program(
         if l.unhandled == 0 {
             stats.clean_functions += 1;
         }
-        stats.unhandled_at.extend(l.unhandled_words.iter().map(|w| w.0));
+        stats
+            .unhandled_at
+            .extend(l.unhandled_words.iter().map(|w| w.0));
         let mut func = l.func;
         stats.functions += 1;
         stats.insns += l.insns;

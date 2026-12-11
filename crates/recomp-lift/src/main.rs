@@ -102,7 +102,8 @@ fn main() -> Result<()> {
                 let exports = if a.export_all {
                     c_backend::Exports::All
                 } else {
-                    let mut set: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+                    let mut set: std::collections::BTreeSet<u64> =
+                        std::collections::BTreeSet::new();
                     for s in &a.export {
                         set.insert(s.parse::<Addr>().map_err(anyhow::Error::from)?.0);
                     }
@@ -125,13 +126,25 @@ fn main() -> Result<()> {
                 }
                 let big = sh.info.iter().filter(|u| u.big).count();
                 let max = sh.info.iter().map(|u| u.cost).fold(0.0, f64::max);
-                let mean = sh.info.iter().map(|u| u.cost).sum::<f64>() / sh.info.len().max(1) as f64;
-                eprintln!("units: {} ({} big-function), max cost {:.0}, mean {:.0}", sh.info.len(), big, max, mean);
+                let mean =
+                    sh.info.iter().map(|u| u.cost).sum::<f64>() / sh.info.len().max(1) as f64;
+                eprintln!(
+                    "units: {} ({} big-function), max cost {:.0}, mean {:.0}",
+                    sh.info.len(),
+                    big,
+                    max,
+                    mean
+                );
                 match a.emit_build.as_deref() {
                     None => {}
                     Some("ninja") => std::fs::write(
                         out.join("build.ninja"),
-                        c_backend::ninja_build(sh.units.len(), &a.build_cc, &a.build_cflags, "lifted.dll"),
+                        c_backend::ninja_build(
+                            sh.units.len(),
+                            &a.build_cc,
+                            &a.build_cflags,
+                            "lifted.dll",
+                        ),
                     )?,
                     Some(o) => bail!("unknown --emit-build {o} (only: ninja)"),
                 }

@@ -27,7 +27,11 @@ fn handled_instructions_match_iced_formatter() {
         // Length: decoding exactly len bytes gives the same instruction.
         let again = Decoder::with_ip(64, &b[..ins.len()], ip, DecoderOptions::NONE).decode();
         if again != ins || again.len() != ins.len() {
-            bad.push(format!("length {} disagrees for {:02x?}", ins.len(), &b[..ins.len()]));
+            bad.push(format!(
+                "length {} disagrees for {:02x?}",
+                ins.len(),
+                &b[..ins.len()]
+            ));
             continue;
         }
         let Some(ops) = x64::render_operands(&ins) else {
@@ -39,9 +43,16 @@ fn handled_instructions_match_iced_formatter() {
         let mut mn = String::new();
         fmt.format_mnemonic(&ins, &mut mn);
         *forms.entry(format!("{:?}", ins.mnemonic())).or_default() += 1;
-        let ours = if ops.is_empty() { mn } else { format!("{mn} {ops}") };
+        let ours = if ops.is_empty() {
+            mn
+        } else {
+            format!("{mn} {ops}")
+        };
         if ours != full {
-            bad.push(format!("{:02x?}: ours `{ours}` iced `{full}`", &b[..ins.len()]));
+            bad.push(format!(
+                "{:02x?}: ours `{ours}` iced `{full}`",
+                &b[..ins.len()]
+            ));
         }
     }
     eprintln!(

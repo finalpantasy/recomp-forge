@@ -86,13 +86,18 @@ pub fn flag_bit(reg: u8) -> Option<u32> {
 pub fn win64_abi(flags_live_out: bool) -> AbiConfig {
     let gprs = regs(0..=RIP);
     let flags = regs(CF..=OF);
-    let xmm = |r: std::ops::RangeInclusive<u32>| regs(r.flat_map(|n| [xreg(n, false), xreg(n, true)]));
+    let xmm =
+        |r: std::ops::RangeInclusive<u32>| regs(r.flat_map(|n| [xreg(n, false), xreg(n, true)]));
     // Calls may read any xmm (custom conventions) and clobber the volatile xmm0-5. At a return
     // only xmm0 (the result) and the callee-saved xmm6-15 are live.
     AbiConfig {
         call_uses: gprs | xmm(0..=15) | regs([MXCSR]),
         call_defs: flags | xmm(0..=5),
-        ret_uses: gprs | xmm(0..=0) | xmm(6..=15) | regs([MXCSR]) | if flags_live_out { flags } else { 0 },
+        ret_uses: gprs
+            | xmm(0..=0)
+            | xmm(6..=15)
+            | regs([MXCSR])
+            | if flags_live_out { flags } else { 0 },
     }
 }
 
@@ -465,7 +470,16 @@ impl Xb {
 
     /// add/sub family flags. `cin` is the carry-in for adc/sbb (None for add/sub);
     /// `keep_cf` for inc/dec.
-    fn arith_flags(&mut self, sub: bool, a: Val, b: Val, res: Val, cin: Option<Val>, bits: u32, keep_cf: bool) {
+    fn arith_flags(
+        &mut self,
+        sub: bool,
+        a: Val,
+        b: Val,
+        res: Val,
+        cin: Option<Val>,
+        bits: u32,
+        keep_cf: bool,
+    ) {
         if !keep_cf {
             let c = match (sub, cin) {
                 (false, None) => self.cmp(CmpOp::Ult, W64, res, a),
@@ -594,7 +608,15 @@ impl Xb {
     fn fault_if(&mut self, fault: Val, word: u32) {
         let (fid, cid) = (self.new_id(), self.new_id());
         let a = self.addr;
-        self.split_to(Term::Br { c: fault, t: fid, f: cid }, 2, cid);
+        self.split_to(
+            Term::Br {
+                c: fault,
+                t: fid,
+                f: cid,
+            },
+            2,
+            cid,
+        );
         self.done.insert(
             fid,
             Block {
@@ -641,9 +663,22 @@ impl Xb {
             return r.map(|()| Flow::Next);
         }
         match mn {
-            M::Nop | M::Endbr64 | M::Pause | M::Prefetchnta | M::Prefetcht0 | M::Prefetcht1 | M::Prefetcht2 | M::Prefetchw | M::Lfence | M::Mfence | M::Sfence => {}
+            M::Nop
+            | M::Endbr64
+            | M::Pause
+            | M::Prefetchnta
+            | M::Prefetcht0
+            | M::Prefetcht1
+            | M::Prefetcht2
+            | M::Prefetchw
+            | M::Lfence
+            | M::Mfence
+            | M::Sfence => {}
             M::Cpuid => {
-                self.push(Op::Unhandled { addr: ins.ip(), word: CPUID_WORD });
+                self.push(Op::Unhandled {
+                    addr: ins.ip(),
+                    word: CPUID_WORD,
+                });
             }
             M::Mov | M::Movnti => {
                 let d = self.opnd(ins, 0)?;
@@ -679,7 +714,11 @@ impl Xb {
                 let a = self.read(d, bits);
                 let b = self.read(s, bits);
                 let sub = matches!(mn, M::Sub | M::Cmp | M::Sbb);
-                let cin = if matches!(mn, M::Adc | M::Sbb) { Some(self.rd(CF)) } else { None };
+                let cin = if matches!(mn, M::Adc | M::Sbb) {
+                    Some(self.rd(CF))
+                } else {
+                    None
+                };
                 let mut r = if sub { self.sub(a, b) } else { self.add(a, b) };
                 if let Some(c) = cin {
                     r = if sub { self.sub(r, c) } else { self.add(r, c) };
@@ -737,7 +776,11 @@ impl Xb {
             M::Imul if n >= 2 => {
                 let d = self.opnd(ins, 0)?;
                 let bits = osize(d, ins)?;
-                let (sa, sb) = if n == 2 { (d, self.opnd(ins, 1)?) } else { (self.opnd(ins, 1)?, self.opnd(ins, 2)?) };
+                let (sa, sb) = if n == 2 {
+                    (d, self.opnd(ins, 1)?)
+                } else {
+                    (self.opnd(ins, 1)?, self.opnd(ins, 2)?)
+                };
                 let a = self.read(sa, bits);
                 let b = self.read(sb, bits);
                 let (lo, cf) = self.smul(a, b, bits);
@@ -822,11 +865,19 @@ impl Xb {
                 let m = mask(bits);
                 let mut fl: Vec<(u8, Val)> = vec![];
                 if matches!(mn, M::Rol | M::Ror) {
-                    let r = if bits < 32 { self.and(c, bits as u64 - 1) } else { c };
+                    let r = if bits < 32 {
+                        self.and(c, bits as u64 - 1)
+                    } else {
+                        c
+                    };
                     let rol = mn == M::Rol;
                     let res = if bits >= 32 {
                         let w = if bits == 64 { W64 } else { W::W32 };
-                        let amt = if rol { self.sub(Val::C(bits as u64), r) } else { r };
+                        let amt = if rol {
+                            self.sub(Val::C(bits as u64), r)
+                        } else {
+                            r
+                        };
                         self.binw(BinOp::Ror, w, a, amt)
                     } else {
                         let inv = self.sub(Val::C(bits as u64), r);
@@ -863,7 +914,11 @@ impl Xb {
                         }
                     };
                     self.write(d, res);
-                    let cf = if matches!(mn, M::Shl | M::Sal) { self.bit(tmp, bits - 1) } else { self.and(tmp, 1) };
+                    let cf = if matches!(mn, M::Shl | M::Sal) {
+                        self.bit(tmp, bits - 1)
+                    } else {
+                        self.and(tmp, 1)
+                    };
                     let x = self.xor(tmp, res);
                     let of = self.bit(x, bits - 1);
                     fl.push((CF, cf));
@@ -993,7 +1048,22 @@ impl Xb {
                 let r = self.un(UnOp::Rev, w, a);
                 self.write(d, r);
             }
-            M::Cmove | M::Cmovne | M::Cmovb | M::Cmovae | M::Cmovbe | M::Cmova | M::Cmovl | M::Cmovge | M::Cmovle | M::Cmovg | M::Cmovs | M::Cmovns | M::Cmovo | M::Cmovno | M::Cmovp | M::Cmovnp => {
+            M::Cmove
+            | M::Cmovne
+            | M::Cmovb
+            | M::Cmovae
+            | M::Cmovbe
+            | M::Cmova
+            | M::Cmovl
+            | M::Cmovge
+            | M::Cmovle
+            | M::Cmovg
+            | M::Cmovs
+            | M::Cmovns
+            | M::Cmovo
+            | M::Cmovno
+            | M::Cmovp
+            | M::Cmovnp => {
                 let d = self.opnd(ins, 0)?;
                 let bits = osize(d, ins)?;
                 let s = self.opnd(ins, 1)?;
@@ -1003,12 +1073,42 @@ impl Xb {
                 let r = self.sel(c, v, old);
                 self.write(d, r);
             }
-            M::Sete | M::Setne | M::Setb | M::Setae | M::Setbe | M::Seta | M::Setl | M::Setge | M::Setle | M::Setg | M::Sets | M::Setns | M::Seto | M::Setno | M::Setp | M::Setnp => {
+            M::Sete
+            | M::Setne
+            | M::Setb
+            | M::Setae
+            | M::Setbe
+            | M::Seta
+            | M::Setl
+            | M::Setge
+            | M::Setle
+            | M::Setg
+            | M::Sets
+            | M::Setns
+            | M::Seto
+            | M::Setno
+            | M::Setp
+            | M::Setnp => {
                 let d = self.opnd(ins, 0)?;
                 let c = self.cond(ins.condition_code());
                 self.write(d, c);
             }
-            M::Jo | M::Jno | M::Jb | M::Jae | M::Je | M::Jne | M::Jbe | M::Ja | M::Js | M::Jns | M::Jp | M::Jnp | M::Jl | M::Jge | M::Jle | M::Jg => {
+            M::Jo
+            | M::Jno
+            | M::Jb
+            | M::Jae
+            | M::Je
+            | M::Jne
+            | M::Jbe
+            | M::Ja
+            | M::Js
+            | M::Jns
+            | M::Jp
+            | M::Jnp
+            | M::Jl
+            | M::Jge
+            | M::Jle
+            | M::Jg => {
                 if ins.op_kind(0) != OpKind::NearBranch64 {
                     return None;
                 }
@@ -1209,7 +1309,11 @@ impl Xb {
                     let c1 = self.and(c1, cm);
                     let tmp = dsh(self, c1);
                     let tmp = self.and(tmp, m);
-                    let cf = if left { self.bit(tmp, bits - 1) } else { self.and(tmp, 1) };
+                    let cf = if left {
+                        self.bit(tmp, bits - 1)
+                    } else {
+                        self.and(tmp, 1)
+                    };
                     let x = self.xor(tmp, res);
                     let of = self.bit(x, bits - 1);
                     let mut fl = vec![(CF, cf), (OF, of), (AF, Val::C(0))];
@@ -1227,7 +1331,14 @@ impl Xb {
                     }
                 }
             }
-            M::Movsb | M::Movsw | M::Movsd | M::Movsq | M::Stosb | M::Stosw | M::Stosd | M::Stosq => {
+            M::Movsb
+            | M::Movsw
+            | M::Movsd
+            | M::Movsq
+            | M::Stosb
+            | M::Stosw
+            | M::Stosd
+            | M::Stosq => {
                 let (sz, mov) = match ins.code() {
                     Code::Movsb_m8_m8 => (1, true),
                     Code::Movsw_m16_m16 => (2, true),
@@ -1248,7 +1359,15 @@ impl Xb {
                     self.split_to(Term::Jump(head), 3, head);
                     let c = self.rd(RCX);
                     let z = self.cmp(CmpOp::Eq, W64, c, Val::C(0));
-                    self.split_to(Term::Br { c: z, t: exit, f: body }, 4, body);
+                    self.split_to(
+                        Term::Br {
+                            c: z,
+                            t: exit,
+                            f: body,
+                        },
+                        4,
+                        body,
+                    );
                 }
                 let di = self.rd(RDI);
                 let v = if mov {
@@ -1425,7 +1544,11 @@ pub fn handles(ins: &Instruction) -> bool {
 pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
     let mut src: Vec<&recomp_core::Block> = f.blocks.iter().collect();
     src.sort_by_key(|b| b.start);
-    let ids: BTreeMap<u64, BlockId> = src.iter().enumerate().map(|(i, b)| (b.start.0, i as BlockId)).collect();
+    let ids: BTreeMap<u64, BlockId> = src
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.start.0, i as BlockId))
+        .collect();
     let mut xb = Xb::new(ids.clone());
     let mut fmt = formatter();
     let mut asm = BTreeMap::new();
@@ -1455,7 +1578,11 @@ pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
                 flow = Flow::Return;
                 break;
             }
-            let fl = if ins.is_invalid() { None } else { xb.lift(&ins, word) };
+            let fl = if ins.is_invalid() {
+                None
+            } else {
+                xb.lift(&ins, word)
+            };
             let mut text = String::new();
             fmt.format(&ins, &mut text);
             asm.insert(last, text);
@@ -1487,7 +1614,12 @@ pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
             Flow::IndirectJump(v) => match f.jump_tables.iter().find(|j| j.jump.0 == last) {
                 Some(jt) => {
                     let mut seen = BTreeSet::new();
-                    let targets: Vec<u64> = jt.targets.iter().map(|t| t.0).filter(|t| seen.insert(*t)).collect();
+                    let targets: Vec<u64> = jt
+                        .targets
+                        .iter()
+                        .map(|t| t.0)
+                        .filter(|t| seen.insert(*t))
+                        .collect();
                     let cases = targets.into_iter().map(|t| (t, xb.target(t))).collect();
                     Term::Switch { v, cases }
                 }
@@ -1540,8 +1672,10 @@ pub fn render_operands(ins: &Instruction) -> Option<String> {
         && ins.op_kind(1) == OpKind::Register
         && ins.op_register(0) == ins.op_register(1);
     // SSE compares with a predicate below 8 print as pseudo-ops (`cmpltps`): no immediate.
-    let skip_imm = matches!(ins.mnemonic(), Mnemonic::Cmpps | Mnemonic::Cmpss | Mnemonic::Cmppd | Mnemonic::Cmpsd)
-        && ins.op_count() == 3
+    let skip_imm = matches!(
+        ins.mnemonic(),
+        Mnemonic::Cmpps | Mnemonic::Cmpss | Mnemonic::Cmppd | Mnemonic::Cmpsd
+    ) && ins.op_count() == 3
         && ins.immediate(2) < 8;
     for i in 0..ins.op_count() {
         if skip1 && i == 1 {
@@ -1553,10 +1687,18 @@ pub fn render_operands(ins: &Instruction) -> Option<String> {
         let s = match ins.op_kind(i) {
             OpKind::Register => reg_name(ins.op_register(i))?.to_string(),
             OpKind::NearBranch64 => format!("0x{:x}", ins.near_branch_target()),
-            OpKind::Immediate8 | OpKind::Immediate8_2nd => format!("0x{:x}", ins.immediate(i) as u8),
-            OpKind::Immediate16 | OpKind::Immediate8to16 => format!("0x{:x}", ins.immediate(i) as u16),
-            OpKind::Immediate32 | OpKind::Immediate8to32 => format!("0x{:x}", ins.immediate(i) as u32),
-            OpKind::Immediate64 | OpKind::Immediate8to64 | OpKind::Immediate32to64 => format!("0x{:x}", ins.immediate(i)),
+            OpKind::Immediate8 | OpKind::Immediate8_2nd => {
+                format!("0x{:x}", ins.immediate(i) as u8)
+            }
+            OpKind::Immediate16 | OpKind::Immediate8to16 => {
+                format!("0x{:x}", ins.immediate(i) as u16)
+            }
+            OpKind::Immediate32 | OpKind::Immediate8to32 => {
+                format!("0x{:x}", ins.immediate(i) as u32)
+            }
+            OpKind::Immediate64 | OpKind::Immediate8to64 | OpKind::Immediate32to64 => {
+                format!("0x{:x}", ins.immediate(i))
+            }
             OpKind::Memory => {
                 let kw = match ins.memory_size().size() {
                     0 => "",
@@ -1594,7 +1736,9 @@ pub fn render_operands(ins: &Instruction) -> Option<String> {
                     }
                 }
                 let seg = match ins.segment_prefix() {
-                    s @ (Register::FS | Register::GS) if ins.mnemonic() != Mnemonic::Lea => format!("{}:", format!("{s:?}").to_lowercase()),
+                    s @ (Register::FS | Register::GS) if ins.mnemonic() != Mnemonic::Lea => {
+                        format!("{}:", format!("{s:?}").to_lowercase())
+                    }
                     _ => String::new(),
                 };
                 format!("{kw}{seg}[{m}]")
@@ -1607,14 +1751,29 @@ pub fn render_operands(ins: &Instruction) -> Option<String> {
 }
 
 fn reg_name(r: Register) -> Option<&'static str> {
-    const X: [&str; 16] = ["xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"];
+    const X: [&str; 16] = [
+        "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",
+        "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+    ];
     if r.is_xmm() {
         return X.get(r.number()).copied();
     }
-    const N64: [&str; 16] = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
-    const N32: [&str; 16] = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"];
-    const N16: [&str; 16] = ["ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w"];
-    const N8: [&str; 16] = ["al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"];
+    const N64: [&str; 16] = [
+        "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12",
+        "r13", "r14", "r15",
+    ];
+    const N32: [&str; 16] = [
+        "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d", "r11d",
+        "r12d", "r13d", "r14d", "r15d",
+    ];
+    const N16: [&str; 16] = [
+        "ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8w", "r9w", "r10w", "r11w", "r12w",
+        "r13w", "r14w", "r15w",
+    ];
+    const N8: [&str; 16] = [
+        "al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b", "r10b", "r11b", "r12b",
+        "r13b", "r14b", "r15b",
+    ];
     const H8: [&str; 4] = ["ah", "ch", "dh", "bh"];
     let (i, b, h) = gpr(r)?;
     Some(match (b, h) {

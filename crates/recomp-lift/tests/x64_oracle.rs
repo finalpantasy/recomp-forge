@@ -18,7 +18,10 @@ fn clang_dir() -> PathBuf {
     }
     std::env::var_os("PATH")
         .and_then(|p| {
-            std::env::split_paths(&p).find(|d| d.join("x86_64-w64-mingw32-clang.exe").exists() || d.join("x86_64-w64-mingw32-clang").exists())
+            std::env::split_paths(&p).find(|d| {
+                d.join("x86_64-w64-mingw32-clang.exe").exists()
+                    || d.join("x86_64-w64-mingw32-clang").exists()
+            })
         })
         .unwrap_or_default()
 }
@@ -30,7 +33,11 @@ fn oracle_exe() -> Option<PathBuf> {
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.parent()?;
-    let p = dir.join(if cfg!(windows) { "recomp-oracle.exe" } else { "recomp-oracle" });
+    let p = dir.join(if cfg!(windows) {
+        "recomp-oracle.exe"
+    } else {
+        "recomp-oracle"
+    });
     p.exists().then_some(p)
 }
 
@@ -94,10 +101,18 @@ fn cases() -> Vec<(&'static str, String, usize, bool)> {
 /// The image bytes from `from` to the end of the last section (zero gaps), so jump tables in
 /// .rdata come along with the code.
 fn flat_from(img: &Image, from: u64) -> Vec<u8> {
-    let end = img.sections.iter().map(|s| s.vaddr.0 + s.size).max().unwrap();
+    let end = img
+        .sections
+        .iter()
+        .map(|s| s.vaddr.0 + s.size)
+        .max()
+        .unwrap();
     let mut out = vec![0u8; (end - from) as usize];
     for s in &img.sections {
-        let (lo, hi) = (s.vaddr.0.max(from), (s.vaddr.0 + s.data.len() as u64).min(end));
+        let (lo, hi) = (
+            s.vaddr.0.max(from),
+            (s.vaddr.0 + s.data.len() as u64).min(end),
+        );
         if lo < hi {
             let src = &s.data[(lo - s.vaddr.0) as usize..(hi - s.vaddr.0) as usize];
             out[(lo - from) as usize..(hi - from) as usize].copy_from_slice(src);
@@ -115,23 +130,47 @@ struct Level {
 }
 
 fn run_level(level: &str, flags_live: bool, cc: &Path, oracle: &Path) -> Level {
-    let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("x64_oracle_{level}"));
+    let dir = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(format!("x64_oracle_{level}"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("corpus.c"), CORPUS_C).unwrap();
     let guest = dir.join("corpus.dll");
     let out = Command::new(cc)
-        .args([&format!("-{level}"), "-mgeneral-regs-only", "-fno-vectorize", "-fno-slp-vectorize", "-falign-functions=4096", "-ffreestanding", "-nostdlib", "-shared", "-fuse-ld=lld", "-Wl,--image-base=0x230000", "-o"])
+        .args([
+            &format!("-{level}"),
+            "-mgeneral-regs-only",
+            "-fno-vectorize",
+            "-fno-slp-vectorize",
+            "-falign-functions=4096",
+            "-ffreestanding",
+            "-nostdlib",
+            "-shared",
+            "-fuse-ld=lld",
+            "-Wl,--image-base=0x230000",
+            "-o",
+        ])
         .arg(&guest)
         .arg(dir.join("corpus.c"))
         .output()
         .unwrap();
-    assert!(out.status.success(), "guest build failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "guest build failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let data = std::fs::read(&guest).unwrap();
     let img = Image::parse(&data).expect("PE parses");
     let exports: Vec<(String, u64)> = {
         use object::Object;
         let obj = object::File::parse(&*data).unwrap();
-        obj.exports().unwrap().iter().map(|e| (String::from_utf8_lossy(e.name()).to_string(), e.address())).collect()
+        obj.exports()
+            .unwrap()
+            .iter()
+            .map(|e| (String::from_utf8_lossy(e.name()).to_string(), e.address()))
+            .collect()
     };
     let (prog, _) = analyze(&img, &Manifest::default(), &Options::default());
     let abi = x64::win64_abi(flags_live);
@@ -144,11 +183,19 @@ fn run_level(level: &str, flags_live: bool, cc: &Path, oracle: &Path) -> Level {
     );
     let mut names = vec![];
     for (name, args, ret, fl) in cases() {
-        let entry = exports.iter().find(|e| e.0 == name).unwrap_or_else(|| panic!("{name} not exported")).1;
-        let f = prog.function(recomp_core::Addr(entry)).unwrap_or_else(|| panic!("recomp-cfg found no function {name} at {entry:#x}"));
+        let entry = exports
+            .iter()
+            .find(|e| e.0 == name)
+            .unwrap_or_else(|| panic!("{name} not exported"))
+            .1;
+        let f = prog
+            .function(recomp_core::Addr(entry))
+            .unwrap_or_else(|| panic!("recomp-cfg found no function {name} at {entry:#x}"));
         let l = x64::lift_function(&img, f);
         for (a, _) in &l.unhandled_words {
-            let m = x64::decode_at(&img, *a).map(|i| format!("{:?}", i.mnemonic())).unwrap_or_default();
+            let m = x64::decode_at(&img, *a)
+                .map(|i| format!("{:?}", i.mnemonic()))
+                .unwrap_or_default();
             unhandled.push(format!("{level} {name} {a:#x}: {m}"));
         }
         let mut opt = l.func.clone();
@@ -160,7 +207,11 @@ fn run_level(level: &str, flags_live: bool, cc: &Path, oracle: &Path) -> Level {
         let code = flat_from(&img, entry);
         let hex: String = code.iter().map(|b| format!("{b:02x}")).collect();
         let flags = fl && flags_live;
-        let regions = if args.contains("\"buf\"") { "[\"data\"]" } else { "[]" };
+        let regions = if args.contains("\"buf\"") {
+            "[\"data\"]"
+        } else {
+            "[]"
+        };
         let toml = format!(
             "arch = \"x86_64\"\nabi = \"win64\"\n[code]\nbytes = \"{hex}\"\nbase = {entry}\n{args}[compare]\nret = {ret}\nflags = {flags}\nregions = {regions}\n"
         );
@@ -168,7 +219,11 @@ fn run_level(level: &str, flags_live: bool, cc: &Path, oracle: &Path) -> Level {
         funcs.push(opt);
         names.push((name, flags));
     }
-    assert!(unhandled.is_empty(), "unhandled instructions:\n{}", unhandled.join("\n"));
+    assert!(
+        unhandled.is_empty(),
+        "unhandled instructions:\n{}",
+        unhandled.join("\n")
+    );
     std::fs::write(dir.join("recomp_rt.h"), c_backend::runtime_header_x64()).unwrap();
     std::fs::write(dir.join("lifted.c"), c_backend::emit_unit_x64(&funcs)).unwrap();
     std::fs::write(dir.join("wrap.c"), wrappers).unwrap();
@@ -180,22 +235,44 @@ fn run_level(level: &str, flags_live: bool, cc: &Path, oracle: &Path) -> Level {
         .current_dir(&dir)
         .output()
         .unwrap();
-    assert!(out.status.success(), "host build failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "host build failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let native_dll = dll.clone(); // the integer corpus has no NaN rule: one build serves both references
     let mut failed = vec![];
-    let mut lv = Level { unicorn: vec![], native: vec![], refs: vec![], native_ran: cfg!(all(windows, target_arch = "x86_64")) };
+    let mut lv = Level {
+        unicorn: vec![],
+        native: vec![],
+        refs: vec![],
+        native_ran: cfg!(all(windows, target_arch = "x86_64")),
+    };
     for (name, flags) in names {
         let out = Command::new(oracle)
             .arg("run")
             .arg(dir.join(format!("{name}.toml")))
             .arg("--candidate")
             .arg(&dll)
-            .args(["--symbol", &format!("w_{name}"), "--iters", "2000", "--seed", "11"])
+            .args([
+                "--symbol",
+                &format!("w_{name}"),
+                "--iters",
+                "2000",
+                "--seed",
+                "11",
+            ])
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr).to_string();
-        let ok = out.status.success() && err.contains("all inputs matched") && err.contains("2000 inputs run, 0 skipped");
-        eprintln!("-{level} {name:<10} {}{}", if ok { "2000/2000 match" } else { "MISMATCH" }, if flags { " (rflags compared)" } else { "" });
+        let ok = out.status.success()
+            && err.contains("all inputs matched")
+            && err.contains("2000 inputs run, 0 skipped");
+        eprintln!(
+            "-{level} {name:<10} {}{}",
+            if ok { "2000/2000 match" } else { "MISMATCH" },
+            if flags { " (rflags compared)" } else { "" }
+        );
         if !ok {
             failed.push(format!("--- -{level} {name}\n{err}"));
         }
@@ -205,21 +282,49 @@ fn run_level(level: &str, flags_live: bool, cc: &Path, oracle: &Path) -> Level {
                 .arg(dir.join(format!("{name}.toml")))
                 .arg("--candidate")
                 .arg(&native_dll)
-                .args(["--symbol", &format!("w_{name}"), "--iters", "2000", "--seed", "11", "--ref", "native"])
+                .args([
+                    "--symbol",
+                    &format!("w_{name}"),
+                    "--iters",
+                    "2000",
+                    "--seed",
+                    "11",
+                    "--ref",
+                    "native",
+                ])
                 .output()
                 .unwrap();
             let err = String::from_utf8_lossy(&out.stderr).to_string();
-            let ok = out.status.success() && err.contains("all inputs matched") && err.contains("2000 inputs run, 0 skipped");
-            eprintln!("-{level} {name:<10} lifted vs native hardware: {}", if ok { "2000/2000 match" } else { "MISMATCH" });
+            let ok = out.status.success()
+                && err.contains("all inputs matched")
+                && err.contains("2000 inputs run, 0 skipped");
+            eprintln!(
+                "-{level} {name:<10} lifted vs native hardware: {}",
+                if ok { "2000/2000 match" } else { "MISMATCH" }
+            );
             if !ok {
-                lv.native.push(format!("--- -{level} {name} (native)\n{}", err.lines().take(14).collect::<Vec<_>>().join("\n")));
+                lv.native.push(format!(
+                    "--- -{level} {name} (native)\n{}",
+                    err.lines().take(14).collect::<Vec<_>>().join("\n")
+                ));
             }
-            let out = Command::new(oracle).arg("compare-refs").arg(dir.join(format!("{name}.toml"))).args(["--iters", "2000", "--seed", "11"]).output().unwrap();
+            let out = Command::new(oracle)
+                .arg("compare-refs")
+                .arg(dir.join(format!("{name}.toml")))
+                .args(["--iters", "2000", "--seed", "11"])
+                .output()
+                .unwrap();
             let err = String::from_utf8_lossy(&out.stderr).to_string();
             let ok = out.status.success() && err.contains("2000 inputs run, 0 skipped");
-            eprintln!("-{level} {name:<10} native vs Unicorn: {}", if ok { "2000/2000 match" } else { "DIFFER" });
+            eprintln!(
+                "-{level} {name:<10} native vs Unicorn: {}",
+                if ok { "2000/2000 match" } else { "DIFFER" }
+            );
             if !ok {
-                lv.refs.push(format!("--- -{level} {name} (native vs Unicorn)\n{}", err.lines().take(14).collect::<Vec<_>>().join("\n")));
+                lv.refs.push(format!(
+                    "--- -{level} {name} (native vs Unicorn)\n{}",
+                    err.lines().take(14).collect::<Vec<_>>().join("\n")
+                ));
             }
         }
     }
@@ -230,7 +335,11 @@ fn run_level(level: &str, flags_live: bool, cc: &Path, oracle: &Path) -> Level {
 #[test]
 fn x64_lifted_c_matches_unicorn() {
     let dir_c = clang_dir();
-    let cc = dir_c.join(if cfg!(windows) { "x86_64-w64-mingw32-clang.exe" } else { "x86_64-w64-mingw32-clang" });
+    let cc = dir_c.join(if cfg!(windows) {
+        "x86_64-w64-mingw32-clang.exe"
+    } else {
+        "x86_64-w64-mingw32-clang"
+    });
     if !cc.exists() {
         eprintln!("NOTE: no x86_64-w64-mingw32-clang (set RECOMP_CLANG_DIR); skipping the x64 oracle test");
         return;
@@ -239,24 +348,49 @@ fn x64_lifted_c_matches_unicorn() {
         eprintln!("NOTE: recomp-oracle binary not found (build it next to this test or set RECOMP_ORACLE); skipping");
         return;
     };
-    let (o2, o1) = (run_level("O2", false, &cc, &oracle), run_level("O1", true, &cc, &oracle));
+    let (o2, o1) = (
+        run_level("O2", false, &cc, &oracle),
+        run_level("O1", true, &cc, &oracle),
+    );
     let native_ran = o2.native_ran;
     let (mut failed, mut native, mut refs) = (o2.unicorn, o2.native, o2.refs);
     failed.extend(o1.unicorn);
     native.extend(o1.native);
     refs.extend(o1.refs);
-    eprintln!("x64 oracle: {} cases x 2 builds, {} mismatching", cases().len(), failed.len());
+    eprintln!(
+        "x64 oracle: {} cases x 2 builds, {} mismatching",
+        cases().len(),
+        failed.len()
+    );
     if native_ran {
-        eprintln!("NATIVE: lifted vs native hardware: {} mismatching of {} (2 builds)", native.len(), 2 * cases().len());
-        eprintln!("NATIVE: native vs Unicorn: {} differing of {} (2 builds)", refs.len(), 2 * cases().len());
+        eprintln!(
+            "NATIVE: lifted vs native hardware: {} mismatching of {} (2 builds)",
+            native.len(),
+            2 * cases().len()
+        );
+        eprintln!(
+            "NATIVE: native vs Unicorn: {} differing of {} (2 builds)",
+            refs.len(),
+            2 * cases().len()
+        );
         for r in &refs {
             eprintln!("{r}");
         }
-        assert!(native.is_empty(), "{} functions differ from native hardware:\n{}", native.len(), native.join("\n"));
+        assert!(
+            native.is_empty(),
+            "{} functions differ from native hardware:\n{}",
+            native.len(),
+            native.join("\n")
+        );
     } else {
         eprintln!("NOTE: no native x86-64 Windows host; skipped the native-hardware pass");
     }
-    assert!(failed.is_empty(), "{} functions differ from Unicorn:\n{}", failed.len(), failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "{} functions differ from Unicorn:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
 }
 
 const CORPUS_C: &str = r#"/* x86-64 integer oracle corpus: compiled by tests/x64_oracle.rs, lifted, rebuilt for the

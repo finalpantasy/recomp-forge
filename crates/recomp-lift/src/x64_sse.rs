@@ -81,7 +81,14 @@ impl Xb {
 
     pub(super) fn fpop(&mut self, op: FpOp, ty: FTy, a: Val, b: Val, c: Val) -> Val {
         let dst = self.t();
-        self.push(Op::Fp { dst, op, ty, a, b, c });
+        self.push(Op::Fp {
+            dst,
+            op,
+            ty,
+            a,
+            b,
+            c,
+        });
         Val::T(dst)
     }
 
@@ -243,14 +250,27 @@ impl Xb {
     /// `None`: not an SSE instruction.
     pub(super) fn lift_sse(&mut self, ins: &Instruction) -> Option<Option<()>> {
         let n = ins.op_count();
-        let regs: Vec<Register> = (0..n).filter(|&i| ins.op_kind(i) == OpKind::Register).map(|i| ins.op_register(i)).collect();
+        let regs: Vec<Register> = (0..n)
+            .filter(|&i| ins.op_kind(i) == OpKind::Register)
+            .map(|i| ins.op_register(i))
+            .collect();
         let mn = ins.mnemonic();
         let has_xmm = regs.iter().any(|r| r.is_xmm());
-        let no_xmm_ok = matches!(mn, Mnemonic::Ldmxcsr | Mnemonic::Stmxcsr | Mnemonic::Cvttss2si | Mnemonic::Cvtss2si | Mnemonic::Cvttsd2si | Mnemonic::Cvtsd2si);
+        let no_xmm_ok = matches!(
+            mn,
+            Mnemonic::Ldmxcsr
+                | Mnemonic::Stmxcsr
+                | Mnemonic::Cvttss2si
+                | Mnemonic::Cvtss2si
+                | Mnemonic::Cvttsd2si
+                | Mnemonic::Cvtsd2si
+        );
         if !has_xmm && !no_xmm_ok {
             return None;
         }
-        if regs.iter().any(|r| r.is_mm() || r.is_ymm() || r.is_zmm()) || ins.encoding() != EncodingKind::Legacy {
+        if regs.iter().any(|r| r.is_mm() || r.is_ymm() || r.is_zmm())
+            || ins.encoding() != EncodingKind::Legacy
+        {
             return Some(None);
         }
         Some(self.sse(ins))
@@ -284,7 +304,16 @@ impl Xb {
             return Some(());
         }
         match mn {
-            M::Movaps | M::Movups | M::Movapd | M::Movupd | M::Movdqa | M::Movdqu | M::Lddqu | M::Movntps | M::Movntpd | M::Movntdq => {
+            M::Movaps
+            | M::Movups
+            | M::Movapd
+            | M::Movupd
+            | M::Movdqa
+            | M::Movdqu
+            | M::Lddqu
+            | M::Movntps
+            | M::Movntpd
+            | M::Movntdq => {
                 let v = self.xsrc(ins, 1)?;
                 if mem0 {
                     self.xstore(ins, v)?;
@@ -365,7 +394,14 @@ impl Xb {
                 }
                 self.write_gpr(ins, 0, acc)?;
             }
-            M::Sqrtss | M::Sqrtsd | M::Sqrtps | M::Sqrtpd | M::Rcpss | M::Rcpps | M::Rsqrtss | M::Rsqrtps => {
+            M::Sqrtss
+            | M::Sqrtsd
+            | M::Sqrtps
+            | M::Sqrtpd
+            | M::Rcpss
+            | M::Rcpps
+            | M::Rsqrtss
+            | M::Rsqrtps => {
                 let d = xd(ins, 0)?;
                 let b = self.xsrc(ins, 1)?;
                 let scalar = matches!(mn, M::Sqrtss | M::Sqrtsd | M::Rcpss | M::Rsqrtss);
@@ -389,7 +425,18 @@ impl Xb {
                     self.xset(d, (lo, hi));
                 }
             }
-            M::Andps | M::Andpd | M::Pand | M::Orps | M::Orpd | M::Por | M::Xorps | M::Xorpd | M::Pxor | M::Andnps | M::Andnpd | M::Pandn => {
+            M::Andps
+            | M::Andpd
+            | M::Pand
+            | M::Orps
+            | M::Orpd
+            | M::Por
+            | M::Xorps
+            | M::Xorpd
+            | M::Pxor
+            | M::Andnps
+            | M::Andnpd
+            | M::Pandn => {
                 let d = xd(ins, 0)?;
                 let b = self.xsrc(ins, 1)?;
                 if matches!(mn, M::Xorps | M::Xorpd | M::Pxor) && xd(ins, 1) == Some(d) {
@@ -414,7 +461,11 @@ impl Xb {
                 let d = xd(ins, 0)?;
                 let b = self.xsrc(ins, 1)?;
                 let a = self.rd(xreg(d, false));
-                let ty = if matches!(mn, M::Comiss | M::Ucomiss) { FTy::S } else { FTy::D };
+                let ty = if matches!(mn, M::Comiss | M::Ucomiss) {
+                    FTy::S
+                } else {
+                    FTy::D
+                };
                 let f = self.fpop(FpOp::XComi, ty, a, b.0, z);
                 let cf = self.and(f, 1);
                 let pf = self.bit(f, 1);
@@ -467,24 +518,40 @@ impl Xb {
                     }
                     M::Shufpd => {
                         let a = self.xget(d);
-                        (if k & 1 != 0 { a.1 } else { a.0 }, if k & 2 != 0 { b.1 } else { b.0 })
+                        (
+                            if k & 1 != 0 { a.1 } else { a.0 },
+                            if k & 2 != 0 { b.1 } else { b.0 },
+                        )
                     }
                     M::Pshufd => {
-                        let l: Vec<Val> = (0..4).map(|i| self.lane(b, k >> (2 * i) & 3, 32)).collect();
+                        let l: Vec<Val> =
+                            (0..4).map(|i| self.lane(b, k >> (2 * i) & 3, 32)).collect();
                         self.pack(&l, 32)
                     }
                     _ => {
                         let base = if mn == M::Pshuflw { 0 } else { 4 };
                         let mut l: Vec<Val> = (0..8).map(|i| self.lane(b, i, 16)).collect();
                         for i in 0..4 {
-                            l[base as usize + i as usize] = self.lane(b, base + (k >> (2 * i) & 3), 16);
+                            l[base as usize + i as usize] =
+                                self.lane(b, base + (k >> (2 * i) & 3), 16);
                         }
                         self.pack(&l, 16)
                     }
                 };
                 self.xset(d, r);
             }
-            M::Unpcklps | M::Unpckhps | M::Unpcklpd | M::Unpckhpd | M::Punpcklbw | M::Punpcklwd | M::Punpckldq | M::Punpcklqdq | M::Punpckhbw | M::Punpckhwd | M::Punpckhdq | M::Punpckhqdq => {
+            M::Unpcklps
+            | M::Unpckhps
+            | M::Unpcklpd
+            | M::Unpckhpd
+            | M::Punpcklbw
+            | M::Punpcklwd
+            | M::Punpckldq
+            | M::Punpcklqdq
+            | M::Punpckhbw
+            | M::Punpckhwd
+            | M::Punpckhdq
+            | M::Punpckhqdq => {
                 let d = xd(ins, 0)?;
                 let b = self.xsrc(ins, 1)?;
                 let a = self.xget(d);
@@ -494,7 +561,15 @@ impl Xb {
                     M::Unpcklps | M::Unpckhps | M::Punpckldq | M::Punpckhdq => 32,
                     _ => 64,
                 };
-                let high = matches!(mn, M::Unpckhps | M::Unpckhpd | M::Punpckhbw | M::Punpckhwd | M::Punpckhdq | M::Punpckhqdq);
+                let high = matches!(
+                    mn,
+                    M::Unpckhps
+                        | M::Unpckhpd
+                        | M::Punpckhbw
+                        | M::Punpckhwd
+                        | M::Punpckhdq
+                        | M::Punpckhqdq
+                );
                 let cnt = 128 / bits;
                 let start = if high { cnt / 2 } else { 0 };
                 let mut l = vec![];
@@ -524,12 +599,40 @@ impl Xb {
                 let r = self.pack(&l, out);
                 self.xset(d, r);
             }
-            M::Paddb | M::Paddw | M::Paddd | M::Paddq | M::Psubb | M::Psubw | M::Psubd | M::Psubq | M::Pcmpeqb | M::Pcmpeqw | M::Pcmpeqd | M::Pcmpgtb | M::Pcmpgtw | M::Pcmpgtd | M::Pmullw | M::Pmulhw | M::Pmulhuw | M::Pminub | M::Pmaxub | M::Pminsw | M::Pmaxsw | M::Pavgb | M::Pavgw => {
+            M::Paddb
+            | M::Paddw
+            | M::Paddd
+            | M::Paddq
+            | M::Psubb
+            | M::Psubw
+            | M::Psubd
+            | M::Psubq
+            | M::Pcmpeqb
+            | M::Pcmpeqw
+            | M::Pcmpeqd
+            | M::Pcmpgtb
+            | M::Pcmpgtw
+            | M::Pcmpgtd
+            | M::Pmullw
+            | M::Pmulhw
+            | M::Pmulhuw
+            | M::Pminub
+            | M::Pmaxub
+            | M::Pminsw
+            | M::Pmaxsw
+            | M::Pavgb
+            | M::Pavgw => {
                 let d = xd(ins, 0)?;
                 let b = self.xsrc(ins, 1)?;
                 let a = self.xget(d);
                 let bits = match mn {
-                    M::Paddb | M::Psubb | M::Pcmpeqb | M::Pcmpgtb | M::Pminub | M::Pmaxub | M::Pavgb => 8,
+                    M::Paddb
+                    | M::Psubb
+                    | M::Pcmpeqb
+                    | M::Pcmpgtb
+                    | M::Pminub
+                    | M::Pmaxub
+                    | M::Pavgb => 8,
                     M::Paddd | M::Psubd | M::Pcmpeqd | M::Pcmpgtd => 32,
                     M::Paddq | M::Psubq => 64,
                     _ => 16,
@@ -595,7 +698,14 @@ impl Xb {
                 let hi = h(self, a.1, b.1);
                 self.xset(d, (lo, hi));
             }
-            M::Psrlw | M::Psrld | M::Psrlq | M::Psllw | M::Pslld | M::Psllq | M::Psraw | M::Psrad => {
+            M::Psrlw
+            | M::Psrld
+            | M::Psrlq
+            | M::Psllw
+            | M::Pslld
+            | M::Psllq
+            | M::Psraw
+            | M::Psrad => {
                 let d = xd(ins, 0)?;
                 let a = self.xget(d);
                 let bits = match mn {
@@ -611,7 +721,11 @@ impl Xb {
                     self.xsrc(ins, 1)?.0
                 };
                 let over = self.cmp(CmpOp::Ugt, W64, cnt, Val::C(bits as u64 - 1));
-                let c = if arith { self.sel(over, Val::C(bits as u64 - 1), cnt) } else { cnt };
+                let c = if arith {
+                    self.sel(over, Val::C(bits as u64 - 1), cnt)
+                } else {
+                    cnt
+                };
                 let mut l = vec![];
                 for i in 0..128 / bits {
                     let x = self.lane(a, i, bits);
@@ -662,15 +776,37 @@ impl Xb {
                 }
                 let v = self.xsrc(ins, 1)?.0;
                 let ty = if mn == M::Cvtsi2ss { FTy::S } else { FTy::D };
-                let r = self.fpop(FpOp::FromInt { bits: bits as u8, signed: true }, ty, v, z, z);
+                let r = self.fpop(
+                    FpOp::FromInt {
+                        bits: bits as u8,
+                        signed: true,
+                    },
+                    ty,
+                    v,
+                    z,
+                    z,
+                );
                 self.set_scalar(d, mn == M::Cvtsi2ss, r);
             }
             M::Cvttss2si | M::Cvtss2si | M::Cvttsd2si | M::Cvtsd2si => {
                 let (_, bits, _) = gpr(ins.op_register(0))?;
                 let s = self.xsrc(ins, 1)?.0;
-                let ty = if matches!(mn, M::Cvttss2si | M::Cvtss2si) { FTy::S } else { FTy::D };
+                let ty = if matches!(mn, M::Cvttss2si | M::Cvtss2si) {
+                    FTy::S
+                } else {
+                    FTy::D
+                };
                 let trunc = matches!(mn, M::Cvttss2si | M::Cvttsd2si);
-                let r = self.fpop(FpOp::XToInt { bits: bits as u8, trunc }, ty, s, z, z);
+                let r = self.fpop(
+                    FpOp::XToInt {
+                        bits: bits as u8,
+                        trunc,
+                    },
+                    ty,
+                    s,
+                    z,
+                    z,
+                );
                 self.write_gpr(ins, 0, r)?;
             }
             M::Cvtss2sd | M::Cvtsd2ss => {
@@ -684,8 +820,14 @@ impl Xb {
                 let d = xd(ins, 0)?;
                 let s = self.xsrc(ins, 1)?;
                 let op = match mn {
-                    M::Cvtdq2ps => FpOp::FromInt { bits: 32, signed: true },
-                    _ => FpOp::XToInt { bits: 32, trunc: mn == M::Cvttps2dq },
+                    M::Cvtdq2ps => FpOp::FromInt {
+                        bits: 32,
+                        signed: true,
+                    },
+                    _ => FpOp::XToInt {
+                        bits: 32,
+                        trunc: mn == M::Cvttps2dq,
+                    },
                 };
                 let lo = self.fpop(op, FTy::S2, s.0, z, z);
                 let hi = self.fpop(op, FTy::S2, s.1, z, z);
@@ -694,7 +836,14 @@ impl Xb {
             M::Cvtps2pd | M::Cvtdq2pd => {
                 let d = xd(ins, 0)?;
                 let s = self.xsrc(ins, 1)?.0;
-                let op = if mn == M::Cvtps2pd { FpOp::Cvt } else { FpOp::FromInt { bits: 32, signed: true } };
+                let op = if mn == M::Cvtps2pd {
+                    FpOp::Cvt
+                } else {
+                    FpOp::FromInt {
+                        bits: 32,
+                        signed: true,
+                    }
+                };
                 let l0 = self.and(s, 0xffff_ffff);
                 let l1 = self.shr(s, 32);
                 let lo = self.fpop(op, FTy::D, l0, z, z);
@@ -706,7 +855,13 @@ impl Xb {
                 let s = self.xsrc(ins, 1)?;
                 let (op, ty) = match mn {
                     M::Cvtpd2ps => (FpOp::Cvt, FTy::S),
-                    _ => (FpOp::XToInt { bits: 32, trunc: mn == M::Cvttpd2dq }, FTy::D),
+                    _ => (
+                        FpOp::XToInt {
+                            bits: 32,
+                            trunc: mn == M::Cvttpd2dq,
+                        },
+                        FTy::D,
+                    ),
                 };
                 let x = self.fpop(op, ty, s.0, z, z);
                 let y = self.fpop(op, ty, s.1, z, z);

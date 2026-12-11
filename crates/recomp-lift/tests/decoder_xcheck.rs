@@ -116,10 +116,15 @@ fn ld1_st1_multiple_agree_with_disarm64() {
         }
         let mut b = Lb::new(0);
         let (txt, _) = lift_insn(&mut b, w, 0x10_0000);
-        assert!(!b.insts.iter().any(|i| matches!(i.op, Op::Unhandled { .. })), "{w:08x} unhandled");
+        assert!(
+            !b.insts.iter().any(|i| matches!(i.op, Op::Unhandled { .. })),
+            "{w:08x} unhandled"
+        );
         let mine = txt.split_whitespace().next().unwrap();
         assert!(mine == "ld1" || mine == "st1", "{w:08x} lifted as {mine}");
-        let theirs = decoder::decode(w).map(|o| o.definition().mnemonic.to_string()).unwrap_or_default();
+        let theirs = decoder::decode(w)
+            .map(|o| o.definition().mnemonic.to_string())
+            .unwrap_or_default();
         if theirs != mine {
             *tally.entry((post, opcode, theirs)).or_default() += 1;
         }
@@ -135,16 +140,28 @@ fn ld1_st1_multiple_agree_with_disarm64() {
 /// the independent reference for LD1/ST1 multiple structures. Skips with a note when absent.
 #[test]
 fn ld1_st1_multiple_agree_with_llvm() {
-    let has = |d: &std::path::Path, n: &str| d.join(format!("{n}.exe")).exists() || d.join(n).exists();
+    let has =
+        |d: &std::path::Path, n: &str| d.join(format!("{n}.exe")).exists() || d.join(n).exists();
     let dirs: Vec<std::path::PathBuf> = match std::env::var_os("RECOMP_CLANG_DIR") {
         Some(d) => vec![d.into()],
         None => std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect(),
     };
-    let Some(dir) = dirs.iter().find(|d| has(d, "clang") && has(d, "llvm-objdump")) else {
-        eprintln!("NOTE: clang/llvm-objdump not found (set RECOMP_CLANG_DIR); LLVM LD1/ST1 check skipped");
+    let Some(dir) = dirs
+        .iter()
+        .find(|d| has(d, "clang") && has(d, "llvm-objdump"))
+    else {
+        eprintln!(
+            "NOTE: clang/llvm-objdump not found (set RECOMP_CLANG_DIR); LLVM LD1/ST1 check skipped"
+        );
         return;
     };
-    let tool = |n: &str| if dir.join(format!("{n}.exe")).exists() { dir.join(format!("{n}.exe")) } else { dir.join(n) };
+    let tool = |n: &str| {
+        if dir.join(format!("{n}.exe")).exists() {
+            dir.join(format!("{n}.exe"))
+        } else {
+            dir.join(n)
+        }
+    };
     let mut rng = StdRng::seed_from_u64(0x11d);
     let words: Vec<u32> = (0..4000)
         .map(|_| {
@@ -171,7 +188,11 @@ fn ld1_st1_multiple_agree_with_llvm() {
         .output()
         .unwrap();
     assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
-    let d = std::process::Command::new(tool("llvm-objdump")).arg("-d").arg(out.join("t.o")).output().unwrap();
+    let d = std::process::Command::new(tool("llvm-objdump"))
+        .arg("-d")
+        .arg(out.join("t.o"))
+        .output()
+        .unwrap();
     let text = String::from_utf8_lossy(&d.stdout);
     let theirs: Vec<(u32, &str, usize)> = text
         .lines()
@@ -181,7 +202,11 @@ fn ld1_st1_multiple_agree_with_llvm() {
             let w = u32::from_str_radix(it.next()?, 16).ok()?;
             let m = it.next()?;
             // register count: names inside the braces
-            let regs = l.split('{').nth(1).map(|r| r.split('}').next().unwrap_or("").matches('v').count()).unwrap_or(0);
+            let regs = l
+                .split('{')
+                .nth(1)
+                .map(|r| r.split('}').next().unwrap_or("").matches('v').count())
+                .unwrap_or(0);
             Some((w, m, regs))
         })
         .collect();
