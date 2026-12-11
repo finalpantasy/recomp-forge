@@ -37,6 +37,12 @@ struct Args {
     /// Log file (runtime log, import trace, stop reason)
     #[arg(long)]
     log: PathBuf,
+    /// Forward FMOD and Steam imports to the Windows DLLs in this directory
+    #[arg(long)]
+    bridge_dir: Option<PathBuf>,
+    /// Map X11/GLX/GL imports to Win32/WGL (recomp-rt-linux-gfx)
+    #[arg(long)]
+    gfx: bool,
     /// Stop after this many seconds
     #[arg(long, default_value_t = 540)]
     seconds: u64,
@@ -67,7 +73,8 @@ struct CMem {
     size: u64,
 }
 
-type DispFn = extern "C" fn(*mut CRegs, *mut CMem, u64, u64);
+type DispFn = extern "C" fn(*mut CRegs, *mut CMem, u64, u64, *const u64);
+type ResumeFn = extern "C" fn(*const u64) -> !;
 type UnhFn = extern "C" fn(*mut CRegs, u64, u32, u64);
 type SysFn = extern "C" fn(*mut CRegs, u64);
 type CallFn = extern "C" fn(*mut CRegs, *mut CMem, u64, u64) -> i32;
@@ -75,6 +82,7 @@ type SetHooks = extern "C" fn(DispFn, UnhFn, SysFn);
 
 #[link(name = "kernel32")]
 extern "system" {
+    fn AddVectoredExceptionHandler(first: u32, h: extern "system" fn(*mut [usize; 2]) -> i32) -> *mut c_void;
     fn LoadLibraryA(p: *const u8) -> *mut c_void;
     fn GetProcAddress(h: *mut c_void, n: *const u8) -> *mut c_void;
     fn GetLastError() -> u32;
@@ -83,6 +91,8 @@ extern "system" {
 struct Globals {
     rt: Arc<Runtime>,
     call: CallFn,
+    resume: ResumeFn,
+    jmps: Mutex<std::collections::HashMap<u64, [u64; 10]>>,
     mem: *mut CMem,
     log: Mutex<std::fs::File>,
     trace: Mutex<VecDeque<String>>,
@@ -94,6 +104,7 @@ unsafe impl Send for Globals {}
 unsafe impl Sync for Globals {}
 static G: OnceLock<Globals> = OnceLock::new();
 static STOPPING: AtomicBool = AtomicBool::new(false);
+static MAIN_START: AtomicU64 = AtomicU64::new(0);
 
 fn g() -> &'static Globals {
     G.get().expect("globals")
@@ -156,13 +167,37 @@ fn drain_log() {
     let g = g();
     let lines: Vec<String> = std::mem::take(&mut *g.rt.log.lock().unwrap());
     let mut f = g.log.lock().unwrap();
-    for l in lines {
-        let _ = writeln!(f, "rt: {l}");
+    let mut i = 0;
+    while i < lines.len() {
+        let mut j = i + 1;
+        while j < lines.len() && lines[j] == lines[i] {
+            j += 1;
+        }
+        if j - i > 1 {
+            let _ = writeln!(f, "rt: {} (x{})", lines[i], j - i);
+        } else {
+            let _ = writeln!(f, "rt: {}", lines[i]);
+        }
+        i = j;
     }
     let _ = f.flush();
 }
 
-extern "C" fn hook_unhandled(r: *mut CRegs, addr: u64, word: u32, _fs: u64) {
+extern "C" fn hook_unhandled(r: *mut CRegs, addr: u64, word: u32, fs: u64) {
+    let g = g();
+    let handler = g.rt.sig_handler(4);
+    if handler > 1 {
+        note(&format!("SIGILL at {addr:#x} (word {word:#010x}) -> handler {handler:#x}"));
+        let c = unsafe { &mut *r };
+        let mut regs = to_regs(c, fs);
+        regs.gpr[RSP] = (regs.gpr[RSP] - 256) & !0xf;
+        regs.gpr[RDI] = 4;
+        regs.gpr[RSI] = 0;
+        regs.gpr[RDX] = 0;
+        g.rt.call(&mut regs, handler);
+        from_regs(c, &regs);
+        stop(&format!("SIGILL handler {handler:#x} returned for instruction at {addr:#x} (word {word:#010x})"), 98);
+    }
     let rsp = unsafe { (*r).gpr[RSP] };
     stop(&format!("unhandled instruction at {addr:#x} (word {word:#010x}), rsp {rsp:#x}"), 98);
 }
@@ -180,8 +215,33 @@ extern "C" fn hook_syscall(r: *mut CRegs, fs: u64) {
     }
 }
 
+static LIB_BASE: AtomicU64 = AtomicU64::new(0);
+
+extern "system" fn veh(p: *mut [usize; 2]) -> i32 {
+    unsafe {
+        let rec = (*p)[0] as *const u8;
+        let ctx = (*p)[1] as *const u8;
+        let code = *(rec as *const u32);
+        if code != 0xC000_0005 && code != 0xC000_001D && code != 0xC000_0096 && code != 0xC000_0094 {
+            return 0;
+        }
+        let addr = *(rec.add(16) as *const u64);
+        let info0 = *(rec.add(32) as *const u64);
+        let info1 = *(rec.add(40) as *const u64);
+        let rip = *(ctx.add(0xF8) as *const u64);
+        let rsp = *(ctx.add(0x98) as *const u64);
+        let base = LIB_BASE.load(Ordering::Relaxed);
+        stop(&format!("host exception {code:#x} at rip {rip:#x} (lifted.dll rva {:#x}), access {info0} address {info1:#x}, rsp {rsp:#x}, pc-ish {addr:#x}", rip.wrapping_sub(base)), 139);
+    }
+}
+
 fn note(name: &str) {
     let g = g();
+    let s = MAIN_START.load(Ordering::Relaxed);
+    let c = g.calls.load(Ordering::Relaxed);
+    if s != 0 && c < s + 400 {
+        let _ = writeln!(g.log.lock().unwrap(), "call: {name}");
+    }
     g.calls.fetch_add(1, Ordering::Relaxed);
     *g.counts.lock().unwrap().entry(name.to_string()).or_default() += 1;
     let mut t = g.trace.lock().unwrap();
@@ -191,7 +251,7 @@ fn note(name: &str) {
     t.push_back(name.to_string());
 }
 
-extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64) {
+extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64, ctx: *const u64) {
     let g = g();
     let name = g.rt.imports.read().unwrap().at(target).map(|i| i.name.clone());
     match name {
@@ -209,12 +269,34 @@ extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64) {
             note(&name);
             let c = unsafe { &mut *r };
             let mut regs = to_regs(c, fs);
+            let env = regs.arg(0);
+            if matches!(name.as_str(), "getenv" | "secure_getenv" | "fopen" | "fopen64" | "access" | "stat" | "stat64" | "__xstat" | "lstat" | "realpath" | "readlink" | "getcwd" | "getpwuid" | "getpwuid_r" | "mkdir" | "chdir" | "opendir" | "dlopen" | "open" | "open64") {
+                let a = if name.starts_with("__x") { regs.arg(1) } else { regs.arg(0) };
+                let s = g.rt.mem.cstr(a).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                let _ = writeln!(g.log.lock().unwrap(), "arg: {name}({s:?})");
+            }
             g.rt.invoke(&mut regs, target);
             from_regs(c, &regs);
-            c.gpr[RSP] += 8; // the import returns: pop the return address the call pushed
-            if let Some(to) = recomp_rt_linux::boot::take_longjmp() {
-                stop(&format!("longjmp to {to:#x} via {name}: unwinding lifted C frames is not implemented"), 96);
+            if matches!(name.as_str(), "_setjmp" | "setjmp" | "__sigsetjmp" | "sigsetjmp" | "__setjmp") {
+                let mut b = [0u64; 10];
+                for i in 0..8 {
+                    b[i] = unsafe { *ctx.add(i) };
+                }
+                b[8] = ctx as u64 + 64;
+                b[9] = unsafe { *ctx.add(8) };
+                g.jmps.lock().unwrap().insert(env, b);
             }
+            if let Some(to) = recomp_rt_linux::boot::take_longjmp() {
+                let blk = g.jmps.lock().unwrap().get(&env).copied();
+                match blk {
+                    Some(b) => {
+                        note(&format!("longjmp -> {to:#x}"));
+                        (g.resume)(b.as_ptr())
+                    }
+                    None => stop(&format!("longjmp to {to:#x} via {name}: no saved context for env {env:#x}"), 96),
+                }
+            }
+            c.gpr[RSP] += 8; // the import returns: pop the return address the call pushed
             if let Some(code) = g.rt.exited() {
                 stop(&format!("guest exit via {name}, code {code}"), code as i32);
             }
@@ -279,6 +361,7 @@ fn libc_start_main(rt: &Arc<Runtime>, r: &mut Regs) {
     }
     drain_log();
     say("init done, calling main");
+    MAIN_START.store(g().calls.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
     r.gpr[RDI] = argc;
     r.gpr[RSI] = argv;
     r.gpr[RDX] = envp;
@@ -382,16 +465,30 @@ fn main() -> Result<()> {
     let mut path_map = PathMap::default();
     path_map.rules.push(("/game".into(), a.game_dir.clone()));
     path_map.rules.push(("/home/ats".into(), a.home_dir.clone()));
+    path_map.readonly.push("/game".into());
     let cfg = Config { arena_len: 3 << 30, path_map, ..Default::default() };
     let rt = Runtime::new(&img, &file, cfg)?;
     let mut over = BTreeMap::new();
     over.insert("__libc_start_main".to_string(), add_import(&rt, "__libc_start_main", libc_start_main));
+    *rt.x.cwd.lock().unwrap() = "/home/ats".into();
+    if a.gfx {
+        rt.set_resolver(Arc::new(|n| recomp_rt_linux_gfx::lookup_kind(n)));
+    }
     let (init, relocs, notes) = load_image(&rt, &file, &over)?;
 
+    if let Some(d) = &a.bridge_dir {
+        // a build not started by Steam is identified by environment (as a dev build would be)
+        std::env::set_var("SteamAppId", "270880");
+        std::env::set_var("SteamGameId", "270880");
+        let rep = recomp_rt_linux_bridge::register(&rt, d);
+        eprintln!("bridge: fmod mapped {} stubbed {}, steam mapped {} stubbed {}, dlls {:?}", rep.fmod.mapped, rep.fmod.stubbed.len(), rep.steam.mapped, rep.steam.stubbed.len(), rep.dlls);
+    }
     let lib = unsafe { LoadLibraryA(format!("{}\0", a.lib.display()).as_ptr()) };
     if lib.is_null() {
         bail!("LoadLibrary {} failed: error {}", a.lib.display(), unsafe { GetLastError() });
     }
+    LIB_BASE.store(lib as u64, Ordering::Relaxed);
+    unsafe { AddVectoredExceptionHandler(1, veh) };
     let sym = |n: &str| -> Result<*mut c_void> {
         let p = unsafe { GetProcAddress(lib, format!("{n}\0").as_ptr()) };
         if p.is_null() {
@@ -400,6 +497,7 @@ fn main() -> Result<()> {
         Ok(p)
     };
     let call: CallFn = unsafe { std::mem::transmute(sym("rfb_call")?) };
+    let resume: ResumeFn = unsafe { std::mem::transmute(sym("rfb_resume")?) };
     let set_hooks: SetHooks = unsafe { std::mem::transmute(sym("rfb_set_hooks")?) };
     let base = rt.mem.ptr(rt.mem.guest_base, 1).context("guest base pointer")?;
     let cmem = Box::into_raw(Box::new(CMem { base, guest_base: rt.mem.guest_base, size: rt.mem.size }));
@@ -412,6 +510,8 @@ fn main() -> Result<()> {
         .set(Globals {
             rt: rt.clone(),
             call,
+            resume,
+            jmps: Mutex::new(Default::default()),
             mem: cmem,
             log: Mutex::new(log),
             trace: Mutex::new(VecDeque::new()),
@@ -463,8 +563,14 @@ fn main() -> Result<()> {
     for s in &a.guest_args {
         argv.push(push_str(s, &mut sp));
     }
-    let env = ["HOME=/home/ats", "USER=ats", "PWD=/game", "LANG=en_US.UTF-8", "PATH=/usr/bin:/bin", "SHELL=/bin/sh"];
+    let env = ["HOME=/home/ats", "USER=ats", "PWD=/game", "LANG=en_US.UTF-8", "PATH=/usr/bin:/bin", "SHELL=/bin/sh", "DISPLAY=:0", "SteamAppId=270880", "SteamGameId=270880"];
     let envp: Vec<u64> = env.iter().map(|s| push_str(s, &mut sp)).collect();
+    for (s, p) in env.iter().zip(&envp) {
+        if let Some((k, v)) = s.split_once('=') {
+            rt.x.env.lock().unwrap().insert(k.to_string(), p + k.len() as u64 + 1);
+            let _ = v;
+        }
+    }
     sp -= 16;
     sp &= !0xf;
     rt.mem.write(sp, &[0x5a; 16]);

@@ -887,6 +887,31 @@ impl Xb {
                 };
                 self.xset(d, r);
             }
+            M::Psubusb | M::Psubusw | M::Paddusb | M::Paddusw => {
+                let d = xd(ins, 0)?;
+                let b = self.xsrc(ins, 1)?;
+                let a = self.xget(d);
+                let bits = if matches!(mn, M::Psubusb | M::Paddusb) { 8 } else { 16 };
+                let sub = matches!(mn, M::Psubusb | M::Psubusw);
+                let mx = mask(bits);
+                let mut l = vec![];
+                for i in 0..128 / bits {
+                    let x = self.lane(a, i, bits);
+                    let y = self.lane(b, i, bits);
+                    if sub {
+                        let lt = self.cmp(CmpOp::Ult, W64, x, y);
+                        let df = self.sub(x, y);
+                        let df = self.and(df, mx);
+                        l.push(self.sel(lt, z, df));
+                    } else {
+                        let s = self.add(x, y);
+                        let ov = self.cmp(CmpOp::Ugt, W64, s, Val::C(mx));
+                        l.push(self.sel(ov, Val::C(mx), s));
+                    }
+                }
+                let r = self.pack(&l, bits);
+                self.xset(d, r);
+            }
             M::Palignr => {
                 // SSSE3: (dst:src) >> (imm * 8) bits, low 128 bits; a count above 31 gives 0.
                 let d = xd(ins, 0)?;

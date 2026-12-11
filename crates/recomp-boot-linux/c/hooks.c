@@ -3,7 +3,7 @@
 #include "recomp_rt.h"
 #include <cpuid.h>
 
-typedef void (*DispFn)(GuestRegsX64 *, GuestMem *, uint64_t target, uint64_t fs);
+typedef void (*DispFn)(GuestRegsX64 *, GuestMem *, uint64_t target, uint64_t fs, uint64_t *ctx);
 typedef void (*UnhFn)(GuestRegsX64 *, uint64_t addr, uint32_t word, uint64_t fs);
 typedef void (*SysFn)(GuestRegsX64 *, uint64_t fs);
 
@@ -24,7 +24,24 @@ RF_EXPORT int rfb_call(GuestRegsX64 *r, GuestMem *m, uint64_t addr, uint64_t fs)
 }
 
 uint64_t rf_seg_base(GuestRegsX64 *r, int seg) { (void)r; return seg == 0 ? tls_fs : 0; }
-void rf_dispatch(GuestRegsX64 *r, GuestMem *m, uint64_t target) { h_disp(r, m, target, tls_fs); }
+void rf_dispatch_c(GuestRegsX64 *r, GuestMem *m, uint64_t target, uint64_t *ctx) { h_disp(r, m, target, tls_fs, ctx); }
+
+/* rf_dispatch saves the callee-saved registers (Win64) in a block on its own frame and hands the
+   block to the loader: ctx[0..8] = r15 r14 r13 r12 rsi rdi rbx rbp, ctx[8] = return address into the
+   lifted caller. rfb_resume(blk) re-enters that caller as if rf_dispatch had just returned (setjmp
+   and longjmp of guest code); blk = 8 saved registers, the address of the return-address slot, the
+   return address. */
+__asm__(
+".text\n.globl rf_dispatch\nrf_dispatch:\n"
+" pushq %rbp\n pushq %rbx\n pushq %rdi\n pushq %rsi\n pushq %r12\n pushq %r13\n pushq %r14\n pushq %r15\n"
+" movq %rsp, %r9\n subq $40, %rsp\n callq rf_dispatch_c\n addq $40, %rsp\n"
+" popq %r15\n popq %r14\n popq %r13\n popq %r12\n popq %rsi\n popq %rdi\n popq %rbx\n popq %rbp\n retq\n"
+".globl rfb_resume_asm\nrfb_resume_asm:\n"
+" movq 0(%rcx),%r15\n movq 8(%rcx),%r14\n movq 16(%rcx),%r13\n movq 24(%rcx),%r12\n"
+" movq 32(%rcx),%rsi\n movq 40(%rcx),%rdi\n movq 48(%rcx),%rbx\n movq 56(%rcx),%rbp\n"
+" movq 72(%rcx),%rax\n movq 64(%rcx),%rsp\n addq $8,%rsp\n jmpq *%rax\n");
+void rfb_resume_asm(const uint64_t *blk);
+RF_EXPORT void rfb_resume(const uint64_t *blk) { rfb_resume_asm(blk); }
 void rf_unhandled(GuestRegsX64 *r, GuestMem *m, uint64_t addr, uint32_t word) { (void)m; h_unh(r, addr, word, tls_fs); }
 void rf_syscall(GuestRegsX64 *r) { h_sys(r, tls_fs); }
 
