@@ -242,10 +242,10 @@ impl NativeJit {
                 ("rf_rdtsc", n_r as *const u8),
                 ("rf_xgetbv", n_r as *const u8),
                 ("rf_syscall", n_r as *const u8),
-                ("rf_rdrand", n_rdrand as *const u8),
-                ("rf_fpop_s", n_fp as *const u8),
-                ("rf_fpop_d", n_fp as *const u8),
-                ("rf_fpop_s2", n_fp as *const u8),
+                ("rfc_rdrand", n_rdrand as *const u8),
+                ("rfc_fpop_s", n_fp as *const u8),
+                ("rfc_fpop_d", n_fp as *const u8),
+                ("rfc_fpop_s2", n_fp as *const u8),
             ],
         );
         let cc = module.target_config().default_call_conv;

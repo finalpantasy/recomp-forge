@@ -54,6 +54,8 @@ pub fn host_isa(opt: &str, pic: bool) -> OwnedTargetIsa {
     fb.set("opt_level", opt).expect("opt_level");
     fb.set("enable_verifier", "false").expect("verifier");
     fb.set("is_pic", if pic { "true" } else { "false" }).expect("pic");
+    fb.set("enable_probestack", "true").expect("probestack");
+    fb.set("probestack_strategy", "inline").expect("probestack strategy");
     let ib = cranelift_native::builder().expect("host isa");
     ib.finish(settings::Flags::new(fb)).expect("isa")
 }
@@ -170,6 +172,9 @@ pub struct Translator {
     /// Native mode: guest entries that have a lifted function `f_<addr>` (direct calls).
     pub lifted: HashSet<u64>,
     pub call_conv: CallConv,
+    /// Linkage of imported symbols: `Import` (JIT, any distance) or `Hidden` (same image:
+    /// direct rel32 calls).
+    pub import_linkage: Linkage,
 }
 
 struct Hk {
@@ -194,6 +199,7 @@ impl Translator {
             fp_ids: HashMap::new(),
             lifted: HashSet::new(),
             call_conv,
+            import_linkage: Linkage::Import,
         }
     }
 
@@ -213,7 +219,7 @@ impl Translator {
         s.params.extend(params.iter().map(|t| AbiParam::new(*t)));
         s.returns.extend(ret.map(AbiParam::new));
         let id = m
-            .declare_function(name, Linkage::Import, &s)
+            .declare_function(name, self.import_linkage, &s)
             .expect("declare import");
         self.ids.insert(name.to_string(), id);
         id
@@ -402,7 +408,7 @@ impl Translator {
                                             Some(id) => *id,
                                             None => {
                                                 let id = m
-                                                    .declare_function(&name, Linkage::Import, &sig)
+                                                    .declare_function(&name, self.import_linkage, &sig)
                                                     .expect("declare f_");
                                                 self.ids.insert(name.clone(), id);
                                                 id
@@ -567,7 +573,7 @@ impl Translator {
                                     let fr = fref!(hk!("rf_syscall", [I64], None));
                                     b.ins().call(fr, &[rp]);
                                 } else if word & 0xffff == xr::RAND_WORD {
-                                    let fr = fref!(hk!("rf_rdrand", [I64, I32, I32, I32], None));
+                                    let fr = fref!(hk!("rfc_rdrand", [I64, I32, I32, I32], None));
                                     let reg = b.ins().iconst(I32, (word >> 24) as i64);
                                     let bits = b.ins().iconst(I32, (16u32 << (word >> 16 & 3)) as i64);
                                     let sd = b.ins().iconst(I32, (word >> 18 & 1) as i64);
@@ -606,9 +612,9 @@ impl Translator {
                                 }
                                 Mode::Native => {
                                     let fr = match ty {
-                                        FTy::S => fref!(hk!("rf_fpop_s", [I32, I64, I64, I64], Some(I64))),
-                                        FTy::D => fref!(hk!("rf_fpop_d", [I32, I64, I64, I64], Some(I64))),
-                                        FTy::S2 => fref!(hk!("rf_fpop_s2", [I32, I64, I64, I64], Some(I64))),
+                                        FTy::S => fref!(hk!("rfc_fpop_s", [I32, I64, I64, I64], Some(I64))),
+                                        FTy::D => fref!(hk!("rfc_fpop_d", [I32, I64, I64, I64], Some(I64))),
+                                        FTy::S2 => fref!(hk!("rfc_fpop_s2", [I32, I64, I64, I64], Some(I64))),
                                     };
                                     let code = b.ins().iconst(I32, op.code() as i64);
                                     let cl = b.ins().call(fr, &[code, x, y, z]);
