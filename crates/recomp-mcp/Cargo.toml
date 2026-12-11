@@ -1,0 +1,27 @@
+[package]
+name = "recomp-mcp"
+description = "MCP (stdio) server that lets an AI agent query a binary through recomp-forge: functions, xrefs, strings, constants, disassembly, lifted C, RTTI classes and lifter coverage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "recomp-mcp"
+path = "src/main.rs"
+
+[dependencies]
+recomp-core.workspace = true
+recomp-cfg = { path = "../recomp-cfg" }
+recomp-db = { path = "../recomp-db" }
+recomp-rtti = { path = "../recomp-rtti" }
+recomp-lift = { path = "../recomp-lift" }
+recomp-coverage = { path = "../recomp-coverage" }
+recomp-sniff = { path = "../recomp-sniff" }
+iced-x86.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+regex = "1"
+rmcp = { version = "=3.13.0", default-features = false, features = ["server", "transport-io"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
