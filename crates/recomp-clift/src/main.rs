@@ -87,6 +87,34 @@ enum Cmd {
         opt: String,
         #[arg(long)]
         no_promote: bool,
+        /// native, x86-64-v2 or x86-64-v3.
+        #[arg(long, default_value = "x86-64-v2")]
+        cpu: recomp_clift::Cpu,
+        /// File of guest function addresses (hex, one per line) to build with clang -O2 instead.
+        #[arg(long)]
+        hot: Option<PathBuf>,
+        /// C compiler (clang) for dispatch.c, hooks, support and hot units; with --hooks, also link lifted.dll.
+        #[arg(long)]
+        cc: Option<String>,
+        /// The loader's hooks.c (recomp-boot-linux/c/hooks.c).
+        #[arg(long)]
+        hooks: Option<PathBuf>,
+    },
+    /// Write a hot list: callers of the most-called imports of a boot log.
+    HotList {
+        binary: PathBuf,
+        #[arg(long)]
+        program: PathBuf,
+        #[arg(long)]
+        boot_log: PathBuf,
+        #[arg(long)]
+        imports: PathBuf,
+        #[arg(long, default_value_t = 8)]
+        top: usize,
+        #[arg(long, default_value_t = 2000)]
+        max: usize,
+        #[arg(short, long)]
+        out: PathBuf,
     },
     Hot {
         /// Write hot.c, driver.c and recomp_rt.h here.
@@ -140,9 +168,29 @@ fn main() -> Result<()> {
             obj_out,
         } => speed(&binary, &program, limit, &configs, unit, every, c_out, obj_out),
         Cmd::Hot { c_out } => hot_bench(&c_out),
-        Cmd::Build { binary, program, out, jobs, shards, opt, no_promote } => {
+        Cmd::Build { binary, program, out, jobs, shards, opt, no_promote, cpu, hot, cc, hooks } => {
+            let t0 = Instant::now();
             let (img, prog) = load(&binary, &program)?;
-            build::build(&img, &prog, &out, jobs, shards, &opt, !no_promote)
+            let hot: std::collections::HashSet<u64> = match hot {
+                None => Default::default(),
+                Some(p) => std::fs::read_to_string(p)?
+                    .lines()
+                    .filter_map(|l| u64::from_str_radix(l.trim().trim_start_matches("0x"), 16).ok())
+                    .collect(),
+            };
+            build::build(&img, &prog, &out, jobs, shards, &opt, !no_promote, cpu, &hot)?;
+            if let (Some(cc), Some(h)) = (cc, hooks) {
+                build::link(&out, &cc, &h, jobs)?;
+            }
+            println!("total wall {:.1} s", t0.elapsed().as_secs_f64());
+            Ok(())
+        }
+        Cmd::HotList { binary, program, boot_log, imports, top, max, out } => {
+            let (img, prog) = load(&binary, &program)?;
+            let l = build::hot_list(&img, &prog, &boot_log, &imports, top, max)?;
+            std::fs::write(&out, l.iter().map(|a| format!("{a:x}\n")).collect::<String>())?;
+            eprintln!("wrote {} addresses", l.len());
+            Ok(())
         }
     }
 }

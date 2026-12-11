@@ -165,6 +165,64 @@ after a failed connect), not a backend bug: both backends hit it in the same gue
 with identical guest state. The boot worker's `boot40` stop in `f_22f0610` was not reproduced
 in these runs.
 
+## Round 3: portable CPU level, size, boot time, tier-up
+
+**CPU level.** `--cpu x86-64-v2` (the default) builds the ISA from explicit flags (SSE3,
+SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B). `x86-64-v3` adds AVX, AVX2, BMI1, BMI2, FMA and
+LZCNT. `native` keeps cranelift-native detection. The v2 DLL and the native DLL differ in size
+by 0.1% (180.9 MB and 180.7 MB). Both boot to the same stop as the clang DLL.
+
+**Size.** The 333 MB DLL came from register promotion. Every call stored every register the
+function writes and reloaded every register it uses, and each flag write was a separate
+read-modify-write of rflags. Two changes fixed this. A forward dataflow pass now tracks
+"maybe dirty since the last flush" and a backward pass tracks "live after the reload", so a
+flush stores only dirty registers and a reload loads only live ones. Dirty flags are also
+merged into one rflags read-modify-write.
+
+| build | DLL | objects | Cranelift cpu-s |
+|---|---|---|---|
+| round 2: promote, flush all written, reload all used (native) | 332.9 MB | 344.5 MB | 159 to 204 |
+| round 3: planned flush and reload, merged flags (v2) | **180.9 MB** | 192.5 MB | 91 to 103 |
+| round 3, native CPU | 180.7 MB | 192.2 MB | 106 |
+| round 3, no promotion (v2) | 176.5 MB | 188.1 MB | 77 |
+| clang -O1 (C backend) | 195.1 MB | | 2,635 (clang) |
+
+The Cranelift DLL is now 7% smaller than the clang one. Promotion costs 2.5% of size over
+no promotion. Compile time fell too, because there is less code to compile.
+
+**Boot time** to the game.log line `American Truck Simulator init ver` (the game's own
+timestamp, seconds since its log opened). BelowNormal, `run-clift/home`, 30 to 45 s limit, same
+loader binary within each block. The machine was shared with other game and build jobs.
+
+| DLL | runs (s) | median |
+|---|---|---|
+| Cranelift v2, speed | 6.26, 6.14, 6.30; interleaved 6.87, 7.98, 6.65 | 6.48 |
+| clang -O1 | 7.59, 6.89, 6.70; interleaved 5.98, 6.25, 6.88 | 6.79 |
+| Cranelift native | 6.92, 6.83 | 6.87 |
+| tiered (2,000 hot functions through clang -O2) | 7.11, 7.86; interleaved 7.24, 5.61, 5.17 | 7.11 |
+
+The spread within one DLL (about 2 s) is larger than any gap between DLLs, so boot time does
+not separate the backends. Up to `init ver`, the time goes mostly to the loader's import
+handling (12.7 M import calls before the stop), not to lifted code. Every run of every DLL
+produces the same first 351 game.log lines (identical md5 with timestamps stripped, checked on v2, native, clang and tiered). Every run
+stops with the same guest call chain and registers in the X input-method function `f_1bf3830`,
+except two runs that get past it: tiered interleaved run 2 here, and two Cranelift runs in
+round 2. The crash is timing-dependent and not tied to the backend.
+
+**Tier-up prototype.** `--hot <file>` routes the listed functions to clang `-O2` C units
+(`c/hot_NNNN.c`, from `emit_unit_x64` with calls to other lifted functions rewritten to direct
+calls) in the same DLL. `hot-list` builds the list from a boot log: it takes the callers of the
+most-called imports (vsnprintf, malloc, free, mutex lock and unlock, memcpy, bzero, FMOD
+getDriverInfo), found through their PLT stubs. That gives 2,607 functions, capped at 2,000.
+The tiered DLL boots identically. It does not move boot time measurably, and it lengthens the
+build from 18 s to 44 s because of the 14 `-O2` units. The loader has no per-function counts, so
+this hot list is a weak proxy. A real tier-up needs a sampling profile or entry counters in
+`rfb_call` and `rf_dispatch`.
+
+**One-command build** (v2, speed, 12 threads): `recomp-clift build <elf> --program
+program.json -o <dir> --jobs 12 --cc <clang> --hooks <hooks.c>` takes 18.3 s wall (lift +
+Cranelift 12.7 s, C units + link 3.9 s). The export table is identical to the clang DLL's.
+
 ## Reproduce
 
 ```

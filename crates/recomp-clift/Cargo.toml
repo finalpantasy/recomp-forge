@@ -20,6 +20,7 @@ recomp-lift = { path = "../recomp-lift" }
 anyhow.workspace = true
 clap.workspace = true
 rand.workspace = true
+serde_json.workspace = true
 cranelift-codegen = "0.136"
 cranelift-frontend = "0.136"
 cranelift-module = "0.136"
