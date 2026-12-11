@@ -95,6 +95,13 @@ pub enum FpOp {
         signed: bool,
         part: u8,
     },
+    /// x87 FPREM on f64 operands `a` (dividend) and `b`: part 0 is the partial remainder `fmod(a, b)`
+    /// (NaN gives the x87 real indefinite), part 1 the low three bits of the truncated quotient
+    /// (C0 = Q2, C3 = Q1, C1 = Q0). Quotients of 2^64 and above give 0 (the hardware stops at an
+    /// exponent difference of 63 and reports C2).
+    Fprem {
+        part: u8,
+    },
 }
 
 impl FpOp {
@@ -133,6 +140,7 @@ impl FpOp {
             FpOp::XRsqrt => 53,
             FpOp::XToInt { bits, trunc } => 48 + trunc as u32 + 2 * (bits == 64) as u32,
             FpOp::Div128 { signed, part } => 60 + signed as u32 + 2 * part as u32,
+            FpOp::Fprem { part } => 70 + (part & 1) as u32,
         }
     }
 }
@@ -420,6 +428,7 @@ macro_rules! fp_width {
                     }
                 }
                 FpOp::Div128 { .. } => div128(op, a, b, c),
+                FpOp::Fprem { part } => fprem(part, ua as u64, ub as u64),
                 FpOp::AddPair => $name(FpOp::Add, a & 0xffff_ffff, a >> 32, 0),
                 FpOp::Cmp => {
                     if isnan(ua) || isnan(ub) {
@@ -499,6 +508,24 @@ fn div128(op: FpOp, hi: u64, lo: u64, d: u64) -> u64 {
             0 => q as u64,
             _ => (n % d as u128) as u64,
         }
+    }
+}
+
+/// x87 FPREM (see [`FpOp::Fprem`]).
+fn fprem(part: u8, a: u64, b: u64) -> u64 {
+    let (x, y) = (f64::from_bits(a), f64::from_bits(b));
+    let r = x % y;
+    if r.is_nan() {
+        return if part == 0 { 0xfff8_0000_0000_0000 } else { 0 };
+    }
+    if part == 0 {
+        return r.to_bits();
+    }
+    let q = ((x - r) / y).round().abs();
+    if q >= 1.844_674_407_370_955_2e19 {
+        0
+    } else {
+        q as u64 & 7
     }
 }
 

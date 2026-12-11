@@ -1,0 +1,191 @@
+//! x87 subset for the x86-64 frontend: FLD (m32, m64, ST(i)), FLD1, FLDZ, FST/FSTP (m32, m64,
+//! ST(i)), FXCH, FNSTSW (ax, m16), FPREM, FUCOMI/FUCOMIP/FCOMI/FCOMIP, FISTP and FISTTP
+//! (m16, m32, m64). Semantics from the Intel SDM vol. 1 ch. 8 and vol. 2.
+//!
+//! Model: the register stack is eight IR registers in logical order ([`X87_ST0`] + i is ST(i)),
+//! so a push or pop moves all eight and no TOP-relative indexing is needed; TOP itself is kept
+//! in [`X87_TOP`] for FNSTSW. Values are f64 bit patterns: the 64-bit extended mantissa is not
+//! modelled, and the 80-bit memory forms (`fld tbyte`, `fstp tbyte`) stay unhandled. The control
+//! word is assumed to be the reset value 0x037F (round to nearest even, exceptions masked); stack
+//! faults, tag words and exception flags are not modelled. FUCOMI and FCOMI share one lifting
+//! (they differ only in the QNaN exception).
+use super::*;
+
+impl Xb {
+    fn st(&mut self, i: u8) -> Val {
+        self.rd(X87_ST0 + i)
+    }
+
+    fn x87_push(&mut self, v: Val) {
+        for k in (1..8u8).rev() {
+            let p = self.rd(X87_ST0 + k - 1);
+            self.wr(X87_ST0 + k, p);
+        }
+        self.wr(X87_ST0, v);
+        let t = self.rd(X87_TOP);
+        let t = self.sub(t, Val::C(1));
+        let t = self.and(t, 7);
+        self.wr(X87_TOP, t);
+    }
+
+    fn x87_pop(&mut self) {
+        for k in 0..7u8 {
+            let n = self.rd(X87_ST0 + k + 1);
+            self.wr(X87_ST0 + k, n);
+        }
+        let t = self.rd(X87_TOP);
+        let t = self.add(t, Val::C(1));
+        let t = self.and(t, 7);
+        self.wr(X87_TOP, t);
+    }
+
+    /// Set the condition codes C0..C3 (each a 0/1 value) in the status word.
+    fn x87_cc(&mut self, c0: Val, c1: Val, c2: Val, c3: Val) {
+        let sw = self.rd(X87_SW);
+        let mut sw = self.and(sw, !(0x4700u64));
+        for (c, n) in [(c0, 8), (c1, 9), (c2, 10), (c3, 14)] {
+            let b = self.shl(c, n);
+            sw = self.or(sw, b);
+        }
+        self.wr(X87_SW, sw);
+    }
+
+    fn st_index(ins: &Instruction, i: u32) -> Option<u8> {
+        if ins.op_kind(i) != OpKind::Register {
+            return None;
+        }
+        let r = ins.op_register(i);
+        (Register::ST0 as u32..=Register::ST7 as u32)
+            .contains(&(r as u32))
+            .then(|| (r as u32 - Register::ST0 as u32) as u8)
+    }
+
+    /// Lift one x87 instruction; `None` when the form is not supported.
+    pub(super) fn x87(&mut self, ins: &Instruction) -> Option<()> {
+        use Mnemonic as M;
+        let mn = ins.mnemonic();
+        let z = Val::C(0);
+        let mem = |i: u32| ins.op_count() > i && ins.op_kind(i) == OpKind::Memory;
+        match mn {
+            M::Fld => {
+                let v = if mem(0) {
+                    let a = self.ea(ins)?;
+                    match ins.memory_size().size() {
+                        4 => {
+                            let x = self.load(a, 4);
+                            self.fpop(FpOp::Cvt, FTy::D, x, z, z)
+                        }
+                        8 => self.load(a, 8),
+                        _ => return None,
+                    }
+                } else {
+                    let i = Self::st_index(ins, 0)?;
+                    self.st(i)
+                };
+                self.x87_push(v);
+            }
+            M::Fld1 => self.x87_push(Val::C(0x3ff0_0000_0000_0000)),
+            M::Fldz => self.x87_push(z),
+            M::Fst | M::Fstp => {
+                let v = self.st(0);
+                if mem(0) {
+                    let a = self.ea(ins)?;
+                    match ins.memory_size().size() {
+                        4 => {
+                            let x = self.fpop(FpOp::Cvt, FTy::S, v, z, z);
+                            self.store(a, x, 4);
+                        }
+                        8 => self.store(a, v, 8),
+                        _ => return None,
+                    }
+                } else {
+                    let i = Self::st_index(ins, 0)?;
+                    self.wr(X87_ST0 + i, v);
+                }
+                if mn == M::Fstp {
+                    self.x87_pop();
+                }
+            }
+            M::Fxch => {
+                let i = match ins.op_count() {
+                    0 => 1,
+                    n => Self::st_index(ins, n - 1)?,
+                };
+                let (a, b) = (self.st(0), self.st(i));
+                self.wr(X87_ST0, b);
+                self.wr(X87_ST0 + i, a);
+            }
+            M::Fnstsw | M::Fstsw => {
+                let sw = self.rd(X87_SW);
+                let top = self.rd(X87_TOP);
+                let top = self.shl(top, 11);
+                let w = self.or(sw, top);
+                if mem(0) {
+                    let a = self.ea(ins)?;
+                    self.store(a, w, 2);
+                } else if ins.op_register(0) == Register::AX {
+                    self.write_sub(RAX, 16, w);
+                } else {
+                    return None;
+                }
+            }
+            M::Fprem => {
+                let (a, b) = (self.st(0), self.st(1));
+                let r = self.fpop(FpOp::Fprem { part: 0 }, FTy::D, a, b, z);
+                let q = self.fpop(FpOp::Fprem { part: 1 }, FTy::D, a, b, z);
+                self.wr(X87_ST0, r);
+                let (q0, q1, q2) = (self.bit(q, 0), self.bit(q, 1), self.bit(q, 2));
+                self.x87_cc(q2, q0, z, q1);
+            }
+            M::Fucomi | M::Fucomip | M::Fcomi | M::Fcomip => {
+                let i = Self::st_index(ins, 1)?;
+                let (a, b) = (self.st(0), self.st(i));
+                let f = self.fpop(FpOp::XComi, FTy::D, a, b, z);
+                let cf = self.and(f, 1);
+                let pf = self.bit(f, 1);
+                let zf = self.bit(f, 2);
+                self.wr(CF, cf);
+                self.wr(PF, pf);
+                self.wr(ZF, zf);
+                for r in [OF, SF, AF] {
+                    self.wr(r, z);
+                }
+                if matches!(mn, M::Fucomip | M::Fcomip) {
+                    self.x87_pop();
+                }
+            }
+            M::Fistp | M::Fisttp => {
+                if !mem(0) {
+                    return None;
+                }
+                let a = self.ea(ins)?;
+                let size = ins.memory_size().size();
+                let v = self.st(0);
+                let trunc = mn == M::Fisttp;
+                match size {
+                    2 | 4 => {
+                        let r = self.fpop(FpOp::XToInt { bits: 32, trunc }, FTy::D, v, z, z);
+                        let r = if size == 4 {
+                            r
+                        } else {
+                            // Out of int16 range gives the integer indefinite 0x8000.
+                            let s16 = self.sext(r, 16);
+                            let s32 = self.sext(r, 32);
+                            let fits = self.cmp(CmpOp::Eq, W64, s16, s32);
+                            self.sel(fits, r, Val::C(0x8000))
+                        };
+                        self.store(a, r, size as u8);
+                    }
+                    8 => {
+                        let r = self.fpop(FpOp::XToInt { bits: 64, trunc }, FTy::D, v, z, z);
+                        self.store(a, r, 8);
+                    }
+                    _ => return None,
+                }
+                self.x87_pop();
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}

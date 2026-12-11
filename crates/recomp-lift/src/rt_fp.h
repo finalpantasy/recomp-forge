@@ -252,7 +252,17 @@ static inline uint64_t rf_div128(int op, uint64_t hi, uint64_t lo, uint64_t d) {
         return part == 2 ? 0 : part ? (uint64_t)(n % d) : (uint64_t)q;
     }
 }
-static inline uint64_t rf_fpop_d(int op, uint64_t a, uint64_t b, uint64_t c) { return op >= 60 ? rf_div128(op, a, b, c) : rf_fpop64(op, a, b, c); }
+/* x87 FPREM (FpOp::Fprem in fp.rs): op 70 + part, part 0 = fmod, 1 = low 3 quotient bits. */
+static inline uint64_t rf_fprem(int part, uint64_t a, uint64_t b) {
+    double x, y, r, q; uint64_t o;
+    __builtin_memcpy(&x, &a, 8); __builtin_memcpy(&y, &b, 8);
+    r = __builtin_fmod(x, y);
+    if (r != r) return part ? 0 : 0xfff8000000000000ull;
+    if (!part) { __builtin_memcpy(&o, &r, 8); return o; }
+    q = __builtin_fabs(__builtin_round((x - r) / y));
+    return q >= 18446744073709551616.0 ? 0 : (uint64_t)q & 7;
+}
+static inline uint64_t rf_fpop_d(int op, uint64_t a, uint64_t b, uint64_t c) { return op >= 70 ? rf_fprem(op - 70, a, b) : op >= 60 ? rf_div128(op, a, b, c) : rf_fpop64(op, a, b, c); }
 static inline uint64_t rf_fpop_s2(int op, uint64_t a, uint64_t b, uint64_t c) {
     if (op == 14) return (uint32_t)rf_fpop32(14, a, 0, 0);
     return (uint64_t)(uint32_t)rf_fpop32(op, (uint32_t)a, (uint32_t)b, (uint32_t)c)

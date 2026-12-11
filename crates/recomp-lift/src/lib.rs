@@ -18,6 +18,8 @@ pub mod x64;
 mod tests;
 #[cfg(test)]
 mod tests_fp;
+#[cfg(test)]
+mod tests_x64;
 
 use anyhow::{bail, Result};
 use recomp_core::{Arch, Image, Program};

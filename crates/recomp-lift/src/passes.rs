@@ -38,6 +38,10 @@ pub struct AbiConfig {
     pub call_defs: RegSet,
     /// Read by a return (observable results and callee-saved state).
     pub ret_uses: RegSet,
+    /// Bytes below the stack pointer that a leaf function may use without moving it (System V:
+    /// 128). A runtime that pushes onto the guest stack, for a signal, a host callback or a
+    /// trampoline, must skip them. 0 for Win64 and AAPCS64.
+    pub red_zone: u64,
 }
 
 impl Default for AbiConfig {
@@ -58,6 +62,7 @@ impl Default for AbiConfig {
                 | vregs(0..=7, true)
                 | vregs(8..=15, false)
                 | regs([REG_FPCR]),
+            red_zone: 0,
         }
     }
 }
@@ -70,6 +75,7 @@ impl AbiConfig {
             call_uses: ALL_REGS,
             call_defs: 0,
             ret_uses: ALL_REGS,
+            red_zone: 0,
         }
     }
     fn exit_uses(&self) -> RegSet {

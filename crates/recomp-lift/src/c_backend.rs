@@ -535,7 +535,7 @@ fn regs_ty(x64: bool) -> &'static str {
 
 /// x86-64 register file access: `gpr[n]`, `rip`, and the flag registers as rflags bits.
 fn x64_op_line(op: &Op) -> Option<String> {
-    use crate::x64::{flag_bit, MXCSR, RIP, XMM0};
+    use crate::x64::{flag_bit, MXCSR, RIP, X87_SW, X87_ST0, X87_TOP, XMM0};
     Some(match *op {
         Op::ReadReg { dst, reg } if (XMM0..XMM0 + 32).contains(&reg) => {
             format!("uint64_t t{dst} = rf_xget(r, {});", reg - XMM0)
@@ -551,6 +551,16 @@ fn x64_op_line(op: &Op) -> Option<String> {
             dst,
             reg: crate::x64::GS_BASE,
         } => format!("uint64_t t{dst} = rf_seg_base(r, 1);"),
+        Op::ReadReg { dst, reg } if (X87_ST0..X87_ST0 + 8).contains(&reg) => {
+            format!("uint64_t t{dst} = r->x87[{}];", reg - X87_ST0)
+        }
+        Op::WriteReg { reg, v } if (X87_ST0..X87_ST0 + 8).contains(&reg) => {
+            format!("r->x87[{}] = {};", reg - X87_ST0, val(v))
+        }
+        Op::ReadReg { dst, reg: X87_TOP } => format!("uint64_t t{dst} = r->x87_top;"),
+        Op::WriteReg { reg: X87_TOP, v } => format!("r->x87_top = {} & 7ull;", val(v)),
+        Op::ReadReg { dst, reg: X87_SW } => format!("uint64_t t{dst} = r->x87_sw;"),
+        Op::WriteReg { reg: X87_SW, v } => format!("r->x87_sw = {} & 0x4700ull;", val(v)),
         Op::ReadReg { dst, reg: MXCSR } => format!("uint64_t t{dst} = r->mxcsr;"),
         Op::WriteReg { reg: MXCSR, v } => format!("r->mxcsr = {} & 0xffffffffull;", val(v)),
         Op::ReadReg { dst, reg } => match flag_bit(reg) {
@@ -578,12 +588,12 @@ fn x64_op_line(op: &Op) -> Option<String> {
 
 /// `recomp_rt.h` for x86-64 output: the shared helpers plus `GuestRegsX64` (the oracle's
 /// layout: rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8..r15, rip, rflags, xmm0-15 as 16 bytes each,
-/// mxcsr; later fields are appended and do not move these).
+/// mxcsr, x87[8] (ST0..ST7 as f64 bits, logical order), x87_top, x87_sw; later fields are appended and do not move these).
 pub fn runtime_header_x64() -> String {
     let h = RUNTIME_HEADER
         .replace(
             "typedef GuestRegsA64 GuestRegs;",
-            "typedef struct { uint64_t gpr[16]; uint64_t rip; uint64_t rflags; uint8_t xmm[16][16]; uint64_t mxcsr; } GuestRegsX64;\ntypedef GuestRegsX64 GuestRegs;\n/* xmm<n> is IR registers 2n (bits 63..0) and 2n+1 (bits 127..64). */\nstatic inline uint64_t rf_xget(const GuestRegsX64 *r, int i) { uint64_t x; __builtin_memcpy(&x, &r->xmm[i >> 1][(i & 1) * 8], 8); return x; }\nstatic inline void rf_xset(GuestRegsX64 *r, int i, uint64_t x) { __builtin_memcpy(&r->xmm[i >> 1][(i & 1) * 8], &x, 8); }",
+            "typedef struct { uint64_t gpr[16]; uint64_t rip; uint64_t rflags; uint8_t xmm[16][16]; uint64_t mxcsr; uint64_t x87[8]; uint64_t x87_top; uint64_t x87_sw; } GuestRegsX64;\ntypedef GuestRegsX64 GuestRegs;\n/* xmm<n> is IR registers 2n (bits 63..0) and 2n+1 (bits 127..64). */\nstatic inline uint64_t rf_xget(const GuestRegsX64 *r, int i) { uint64_t x; __builtin_memcpy(&x, &r->xmm[i >> 1][(i & 1) * 8], 8); return x; }\nstatic inline void rf_xset(GuestRegsX64 *r, int i, uint64_t x) { __builtin_memcpy(&r->xmm[i >> 1][(i & 1) * 8], &x, 8); }",
         )
         .replace("void rf_dispatch(GuestRegsA64 *r", "void rf_dispatch(GuestRegsX64 *r")
         .replace("void rf_unhandled(GuestRegsA64 *r", "void rf_unhandled(GuestRegsX64 *r")
