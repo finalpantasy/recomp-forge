@@ -97,6 +97,20 @@ impl ProgIndex {
         Ok(ProgIndex { fns, callers })
     }
 
+    /// Label unnamed functions "name [rule conf]" from a recomp-names file. Returns how many.
+    pub fn apply_names(&mut self, n: &recomp_names::NamesFile) -> usize {
+        let mut k = 0;
+        for nm in &n.names {
+            if let Ok(i) = self.fns.binary_search_by_key(&nm.addr.0, |f| f.entry) {
+                if self.fns[i].name.is_none() {
+                    self.fns[i].name = Some(format!("{} [{} {:.2}]", nm.name, nm.rule, nm.confidence));
+                    k += 1;
+                }
+            }
+        }
+        k
+    }
+
     pub fn load(path: &std::path::Path) -> Result<ProgIndex> {
         let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
         Self::from_json(&bytes)
@@ -109,6 +123,10 @@ impl ProgIndex {
     pub fn by_name(&self, name: &str) -> Option<&FnInfo> {
         if let Some(g) = crate::map::guest_of(name) {
             return self.by_entry(g);
+        }
+        let pre = format!("{name} [");
+        if let Some(f) = self.fns.iter().find(|f| f.name.as_deref().is_some_and(|n| n.starts_with(&pre))) {
+            return Some(f);
         }
         self.fns.iter().find(|f| f.name.as_deref() == Some(name))
     }

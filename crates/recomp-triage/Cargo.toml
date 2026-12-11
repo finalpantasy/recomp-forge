@@ -15,6 +15,7 @@ serde_json.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 iced-x86.workspace = true
+recomp-names = { path = "../recomp-names" }
 
 [[bin]]
 name = "recomp-triage"

@@ -345,3 +345,54 @@ fn smoke_real_binary_latency() {
         println!("{name} {:?} err={e} bytes={} head={}", t.elapsed(), s.len(), &s[..s.len().min(200)]);
     }
 }
+
+#[test]
+fn names_tools() {
+    let dir = temp_dir().join("names");
+    std::fs::create_dir_all(&dir).unwrap();
+    let elf = dir.join("fixture.elf");
+    std::fs::write(&elf, fixture_elf()).unwrap();
+    let names = dir.join("names.json");
+    let nf = json!({"schema": 1, "tool": "recomp-names test", "arch": "x86_64",
+        "stats": {"functions": 2, "unnamed_functions": 2, "named": 2, "share_of_unnamed": 1.0, "by_rule": {"log": {"candidates": 1, "named": 1}}, "loggers": [], "seconds_scan": 0.0, "seconds_rules": 0.0},
+        "names": [
+            {"addr": "0x401000", "name": "Widget::update", "ident": "Widget_update", "confidence": 0.8, "rule": "log", "evidence": "generated"},
+            {"addr": "0x401020", "name": "wrap_free", "ident": "wrap_free", "confidence": 0.5, "rule": "import-wrapper", "evidence": "generated"}]});
+    std::fs::write(&names, nf.to_string()).unwrap();
+
+    let mut c = Client::spawn();
+    c.request("initialize", json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}));
+    c.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let list = c.request("tools/list", json!({}));
+    let tn: Vec<&str> = list["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    for want in ["load_names", "find_function", "names_stats"] {
+        assert!(tn.contains(&want), "missing {want}");
+    }
+    let (e, msg) = {
+        let open = c.ok("open_binary", json!({"path": elf.to_str().unwrap()}));
+        let h = open["handle"].as_str().unwrap().to_string();
+        c.tool("find_function", json!({"handle": h, "name_pattern": "x"}))
+    };
+    assert!(e && msg.as_str().unwrap().contains("load_names"), "{msg}");
+    let open = c.ok("open_binary", json!({"path": elf.to_str().unwrap()}));
+    let h = open["handle"].as_str().unwrap().to_string();
+    let l = c.ok("load_names", json!({"handle": h, "path": names.to_str().unwrap()}));
+    assert_eq!(l["names"], 2);
+    let f = c.ok("find_function", json!({"handle": h, "name_pattern": "^widget::"}));
+    assert_eq!(f["total"], 1);
+    assert_eq!(f["items"][0]["addr"], "0x401000");
+    assert_eq!(f["items"][0]["rule"], "log");
+    let none = c.ok("find_function", json!({"handle": h, "name_pattern": "wrap", "min_confidence": 0.9}));
+    assert_eq!(none["total"], 0);
+    let s = c.ok("names_stats", json!({"handle": h}));
+    assert_eq!(s["named"], 2);
+    assert_eq!(s["confidence_bands"]["0.8+"], 1);
+    let fi = c.ok("function_info", json!({"handle": h, "addr_or_name": "0x401000"}));
+    assert_eq!(fi["generated"]["name"], "Widget::update");
+    assert_eq!(fi["generated"]["confidence"], 0.8);
+    // names path on open_binary
+    let o2 = c.ok("open_binary", json!({"path": elf.to_str().unwrap(), "names": names.to_str().unwrap()}));
+    assert_eq!(o2["cached"], json!(true));
+    drop(c);
+    let _ = std::fs::remove_dir_all(dir);
+}

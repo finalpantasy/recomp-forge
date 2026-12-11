@@ -48,6 +48,14 @@ Run the CLI for the whole program.
 
 Work from the strongest evidence down; stop when two agree.
 
+0. Run `recomp-names <binary> --program program.json -o names.json` once. It names functions
+   from RTTI vtable slots (`Class::vfunc_N`, `ctor`, `dtor`), log and assert strings, thin
+   import wrappers, call-graph neighbors and library signatures, each with a confidence, a rule
+   and evidence. Then `load_names` (or `names` on `open_binary`): `function_info` shows the
+   generated name and its evidence, `find_function(name_pattern)` goes from a name to an
+   address, `names_stats` shows what was named per rule. `recomp-triage crash|hang|where
+   --names names.json` prints `name [rule confidence]` next to every guest function. Treat
+   confidence below 0.6 as a lead, not a fact; `vfunc_N` means "slot N of that class", nothing more.
 1. `function_info(addr)`: its strings, imports called, constants, callees. A log format string
    or an imported call (`fopen`, `vkCreateDevice`) often names it outright.
 2. `search_strings(pattern)`: search for words you expect (`"out of memory"`, a file name,
