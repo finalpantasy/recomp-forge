@@ -1,0 +1,31 @@
+[package]
+name = "recomp-pcode"
+description = "Sleigh p-code frontend for recomp-forge: Ghidra processor specs (MIPS, PowerPC, ...) lifted into recomp-lift IR"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "recomp-pcode"
+path = "src/main.rs"
+
+[dependencies]
+recomp-lift = { path = "../recomp-lift" }
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# icicle-emu's pure-Rust SLEIGH compiler and runtime (Apache-2.0 OR MIT), pinned. They compile
+# Ghidra's .slaspec sources (Apache-2.0) from a Ghidra install the user points at; no spec
+# files are vendored in this crate.
+sleigh-compile = { git = "https://github.com/icicle-emu/icicle-emu", rev = "ee87d6c09ea525b8fb3a18d1524dc0604bbe243a" }
+sleigh-runtime = { git = "https://github.com/icicle-emu/icicle-emu", rev = "ee87d6c09ea525b8fb3a18d1524dc0604bbe243a" }
+pcode = { git = "https://github.com/icicle-emu/icicle-emu", rev = "ee87d6c09ea525b8fb3a18d1524dc0604bbe243a" }
+
+[dev-dependencies]
+rand.workspace = true
