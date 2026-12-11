@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const STUBS: &str = r#"#include "recomp_rt.h"
 RF_EXPORT uint64_t rf_unh_count = 0;
 RF_EXPORT uint64_t rf_unh_last = 0;
+uint64_t rf_oob_count = 0;
+uint8_t rf_dummy[64];
 void rf_dispatch(GuestRegsX64 *r, GuestMem *m, uint64_t target) { (void)r; (void)m; rf_unh_count++; rf_unh_last = target; }
 void rf_unhandled(GuestRegsX64 *r, GuestMem *m, uint64_t addr, uint32_t word) { (void)r; (void)m; (void)word; rf_unh_count++; rf_unh_last = addr; }
 uint64_t rf_seg_base(GuestRegsX64 *r, int seg) { (void)r; (void)seg; rf_unh_count++; return 0; }
@@ -52,7 +54,15 @@ pub fn lift_to_dir(img: &Image, prog: &Program, dir: &Path, shards: usize) -> Re
     std::fs::create_dir_all(dir)?;
     let abi = x64::sysv_abi(false, false);
     let (funcs, stats) = lift_program(img, prog, &[], true, &abi)?;
-    std::fs::write(dir.join("recomp_rt.h"), c_backend::runtime_header_x64())?;
+    // The test copy of rf_host is bounds-checked: an access outside the window lands in a dummy
+    // buffer and is counted, so a wild address costs one input instead of the worker process.
+    let header = c_backend::runtime_header_x64();
+    let plain = "static inline uint8_t *rf_host(GuestMem *m, uint64_t a) { return m->base + (a - m->guest_base); }";
+    if !header.contains(plain) {
+        bail!("recomp_rt.h changed: rf_host not found, update recomp-difftest/src/build.rs");
+    }
+    let checked = "extern RF_EXPORT uint64_t rf_oob_count;\nextern uint8_t rf_dummy[64];\nstatic inline uint8_t *rf_host(GuestMem *m, uint64_t a) { uint64_t o = a - m->guest_base; if (o > m->size - 64) { rf_oob_count++; return rf_dummy; } return m->base + o; }";
+    std::fs::write(dir.join("recomp_rt.h"), header.replacen(plain, checked, 1))?;
     let opts = c_backend::ShardOpts {
         shards,
         big_fn_lines: 5000,

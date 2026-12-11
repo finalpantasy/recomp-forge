@@ -64,6 +64,21 @@ enum Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
+    /// Test one function in this process (debugging; RF_TRACE=1 prints each input).
+    One {
+        #[arg(long)]
+        binary: PathBuf,
+        #[arg(long)]
+        dll: PathBuf,
+        #[arg(long)]
+        selection: PathBuf,
+        #[arg(long, value_parser = clap_num_hex)]
+        entry: u64,
+        #[arg(long, default_value_t = 24)]
+        inputs: u32,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+    },
     #[command(hide = true)]
     Worker {
         #[arg(long)]
@@ -112,6 +127,15 @@ fn write_report(out: &PathBuf, line: &str) -> Result<()> {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
+        Cmd::One { binary, dll, selection, entry, inputs, seed } => {
+            let sel: Selection = serde_json::from_slice(&std::fs::read(&selection)?)?;
+            let s = sel.tested.iter().find(|t| t.entry == entry).context("entry not in the selection")?;
+            let img = Image::load(&binary)?;
+            let mut rig = recomp_difftest::harness::Rig::new(&img, &dll)?;
+            let r = rig.test(s, &TestOpts { inputs, seed, limit: 200_000 })?;
+            println!("{}", serde_json::to_string_pretty(&r)?);
+            Ok(())
+        }
         Cmd::Report { out } => write_report(&out, "Report rebuilt from results.jsonl."),
         Cmd::Worker { binary, dll, selection, stride, offset, start, inputs, seed, limit } => {
             let o = RunOpts {
@@ -179,4 +203,9 @@ fn main() -> Result<()> {
             write_report(&out, &line)
         }
     }
+}
+
+fn clap_num_hex(s: &str) -> Result<u64, String> {
+    let t = s.trim_start_matches("0x");
+    u64::from_str_radix(t, 16).map_err(|e| e.to_string())
 }

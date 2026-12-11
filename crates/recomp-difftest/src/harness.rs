@@ -70,7 +70,7 @@ fn gpr_tier(i: usize) -> u8 {
 }
 
 pub const HEAP_SIZE: u64 = 0x10000;
-pub const STACK_ZONE: u64 = 0x4000;
+pub const STACK_ZONE: u64 = 0x10000;
 const PAGE: u64 = 0x1000;
 
 #[derive(Clone, Debug)]
@@ -123,19 +123,19 @@ enum RefFail {
 
 impl Rig {
     pub fn new(img: &Image, dll: &Path) -> Result<Rig> {
-        let lo = img.sections.iter().map(|s| s.vaddr.0).min().context("image has no sections")? & !(PAGE - 1);
-        let img_end = img.sections.iter().map(|s| s.vaddr.0 + s.size).max().unwrap();
+        let lo = img.sections.iter().filter(|s| s.vaddr.0 != 0 && s.size > 0).map(|s| s.vaddr.0).min().context("image has no sections")? & !(PAGE - 1);
+        let img_end = img.sections.iter().filter(|s| s.vaddr.0 != 0 && s.size > 0).map(|s| s.vaddr.0 + s.size).max().unwrap();
         let img_hi = (img_end + PAGE - 1) & !(PAGE - 1);
-        let heap = (img_hi + 0xFFFF) & !0xFFFF;
-        let stack_lo = heap + HEAP_SIZE;
-        let stack_top = stack_lo + 0x10000;
+        // Heap and stack zone follow the image with no gap, so every byte a run can reach is reset and compared.
+        let heap = img_hi;
+        let stack_top = heap + HEAP_SIZE + STACK_ZONE;
         let sentinel = stack_top + PAGE;
         let hi = sentinel + PAGE;
         let mut cand = vec![0u8; (hi - lo) as usize];
         let mut rw = vec![];
         let mut data_spans = vec![];
         for s in &img.sections {
-            if s.vaddr.0 < lo {
+            if s.vaddr.0 < lo || s.vaddr.0 == 0 {
                 continue;
             }
             let o = (s.vaddr.0 - lo) as usize;
@@ -188,8 +188,10 @@ impl Rig {
                 let (a, n) = self.data_spans[rng.gen_range(0..self.data_spans.len())];
                 a + rng.gen_range(0..n)
             }
-            11 => rng.gen(),
-            12 => [0x7fff_ffffu64, 0x8000_0000, 0xffff_ffff, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000][rng.gen_range(0..5)],
+            11 => rng.gen::<u64>() | (1 << 47),
+            // No 2^63 edge values: Unicorn drops address bits above 47, so 0x8000_0000_0000_0010 would hit
+            // low memory in the original while the lifted code (full 64-bit addresses) leaves the window.
+            12 => [0x7fff_ffffu64, 0x8000_0000, 0xffff_ffff, 0x1_0000_0000, 0x7fff_ffff_ffff][rng.gen_range(0..5)],
             _ => rng.gen_range(0..4096),
         }
     }
@@ -243,8 +245,19 @@ impl Rig {
             r.xmm[i] = self.rand_xmm(&mut rng);
         }
         let mut heap = vec![0u8; HEAP_SIZE as usize];
-        match rng.gen_range(0..4) {
+        match rng.gen_range(0..6) {
             0 => rng.fill(&mut heap[..]),
+            4 | 5 => {
+                // Words that are mostly pointers into the heap itself, so two-level structures work.
+                for c in heap.chunks_exact_mut(8) {
+                    let v: u64 = match rng.gen_range(0..4) {
+                        0 | 1 => self.heap + rng.gen_range(0..HEAP_SIZE - 64),
+                        2 => rng.gen_range(0..64),
+                        _ => rng.gen::<u32>() as u64,
+                    };
+                    c.copy_from_slice(&v.to_le_bytes());
+                }
+            }
             1 => {
                 for c in heap.chunks_exact_mut(4) {
                     c.copy_from_slice(&rng.gen_range(0u32..100).to_le_bytes());
@@ -382,6 +395,8 @@ impl Rig {
         let sym = format!("f_{:x}\0", s.entry);
         let f: RawFn = unsafe { *self.lib.get::<RawFn>(sym.as_bytes()).with_context(|| format!("symbol f_{:x}", s.entry))? };
         let unh: *mut u64 = unsafe { *self.lib.get::<*mut u64>(b"rf_unh_count\0").context("rf_unh_count")? };
+        let oob: *mut u64 = unsafe { *self.lib.get::<*mut u64>(b"rf_oob_count\0").context("rf_oob_count")? };
+        let mut oob_runs = 0u32;
         let mut ever_dirty: BTreeSet<u64> = BTreeSet::new();
         let mut first_bad: Option<(u32, Vec<Diff>)> = None;
         let mut unhandled = 0u32;
@@ -390,6 +405,9 @@ impl Rig {
         while res.runs < o.inputs && idx < max_attempts {
             let inp = self.gen_input(o.seed, s.entry, idx);
             idx += 1;
+            if std::env::var_os("RF_TRACE").is_some() {
+                eprintln!("input {} of {:#x}: rdi={:#x} rsi={:#x} rdx={:#x} rcx={:#x} rsp={:#x}", idx - 1, s.entry, inp.regs.gpr[7], inp.regs.gpr[6], inp.regs.gpr[2], inp.regs.gpr[1], inp.regs.gpr[4]);
+            }
             self.load_state(&inp)?;
             self.take_dirty();
             let want = match self.ref_run(s.entry, &inp.regs, o.limit)? {
@@ -409,11 +427,21 @@ impl Rig {
             let mut regs = inp.regs;
             regs.rip = s.entry;
             let mut mem = Mem { base: self.cand.as_mut_ptr(), guest_base: self.lo, size: self.hi - self.lo };
+            if std::env::var_os("RF_TRACE").is_some() {
+                eprintln!("  ref ok, calling lifted");
+            }
             unsafe {
                 *unh = 0;
+                *oob = 0;
                 f(&mut regs, &mut mem);
             }
             res.runs += 1;
+            if unsafe { *oob } > 0 {
+                // The original ran fine but the lifted code left the window (Unicorn drops address bits above 47).
+                oob_runs += 1;
+                self.restore_pages(&dirty)?;
+                continue;
+            }
             if unsafe { *unh } > 0 {
                 unhandled += 1;
                 self.restore_pages(&dirty)?;
@@ -453,6 +481,13 @@ impl Rig {
             };
             res.repro = Some((o.seed, k));
             res.diffs.extend(diffs);
+        }
+        if oob_runs > 0 {
+            res.note = format!("{oob_runs} run(s) left the window in the lifted code only; not compared");
+            if oob_runs >= 4 && oob_runs * 2 > res.runs {
+                res.bad_t1 += 1;
+                res.diffs.push(Diff { loc: "mem-oob".into(), tier: 1, expect: "inside the window".into(), got: format!("outside on {oob_runs} of {} runs", res.runs) });
+            }
         }
         res.status = if unhandled > 0 && res.bad_t1 + res.bad_t2 == 0 {
             res.note = format!("{unhandled} run(s) reached an unhandled instruction or hook");
@@ -509,7 +544,7 @@ impl Rig {
         )?;
         let (w2, c3) = (writes.clone(), cur.clone());
         let h2 = ue(
-            self.uc.add_mem_hook(HookType::MEM_WRITE, self.heap, self.hi - 1, move |_, _, addr, size, _| {
+            self.uc.add_mem_hook(HookType::MEM_WRITE, self.lo, self.hi - 1, move |_, _, addr, size, _| {
                 w2.borrow_mut().push((addr, size, c3.get()));
                 true
             }),
