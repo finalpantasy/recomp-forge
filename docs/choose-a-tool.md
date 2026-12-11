@@ -59,12 +59,12 @@ The table below is the same one `recomp-forge tools --markdown` prints.
 | `recomp-rtti` | analysis | Recover C++ classes, bases and vtables from MSVC or Itanium RTTI. | The binary is C++ with RTTI (doctor says so). |
 | `recomp-tables` | analysis | Mine name/offset/type registration tables into struct layouts. | Reflection-style engines that register fields by name. |
 | `recomp-db` | analysis | Cross-reference database: callers, xrefs, strings, constants, vtables, imports. | You want to read the program: who calls this, who uses this string. |
-| `recomp-sigs` | naming | Build signatures from .lib/.a/.obj files you have and name matching functions. | Statically linked CRT or middleware whose libraries you own. |
+| `recomp-sigs` | naming | Build signatures from .lib/.a/.obj files you have (or read Ghidra .fidb databases) and name matching functions, FID-style. | Statically linked CRT or middleware whose libraries you own. |
 | `recomp-match` | naming | Match functions between two builds and carry names across. | You have names for one version and want them on another. |
 | `recomp-export` | naming | Import Ghidra or REA analysis into program.json; diff, union and merge analyses. | You already analyzed the binary in Ghidra, or want to combine name sources. |
 | `recomp-nx` | format | Read Switch NSO, NRO, PFS0, HFS0 (NCA with your keys) and convert to an AArch64 ELF. | The binary is a Switch container. |
 | `recomp-lift` | translation | Lift functions to IR, then C or Rust source. | After cfg: this makes the recompiled source. |
-| `recomp-hle` | translation | Generate stub skeletons for PE imports, Switch symbols, Linux imports, Switch IPC. | Listing what the OS or SDK layer must provide. |
+| `recomp-hle` | translation | Generate stub skeletons for PE imports, Switch symbols, Linux imports, Switch IPC; check an HLE layer against a signature DB (Box64 data) for wrong argument counts and widths. | Listing what the OS or SDK layer must provide, or linting your stubs. |
 | `recomp-build` | build | Cached parallel clang build of lifted C into one library. | Optimized (clang) build; rebuilds only changed units. |
 | `recomp-clift` | build | Cranelift backend: compile the IR straight to objects and link; no C. | Fast whole-game build (about 18 s for 160k functions). |
 | `recomp-boot-pe` | runtime | Load and run a recompiled Windows x64 PE on Windows; imports bind to the host DLLs. | Running the output for a Windows x64 PE guest. |
@@ -78,4 +78,6 @@ The table below is the same one `recomp-forge tools --markdown` prints.
 | `recomp-oracle` | verify | Diff one function against its recompiled version on random inputs, with shrinking. | One function is suspect. |
 | `recomp-e2e` | verify | Test-only: the whole Switch pipeline on a generated corpus, checked against Unicorn. | Seeing the Switch path work end to end; regression check. |
 | `recomp-names` | analysis | Name stripped functions from RTTI vtables, log and assert strings, import wrappers and call-graph propagation, with confidence and evidence. | The binary has no symbols and you want readable names. |
+| `recomp-shadow` | verify | Log every library call of the original Linux binary under WSL2 (LD_AUDIT) and diff it against the recompiled run. | The recompiled build behaves differently and you want the first call where it diverges. |
+| `recomp-pcode` | translation | Lift any CPU Ghidra has a Sleigh spec for (MIPS and PowerPC tested) into the shared IR via p-code. | The game is not x86-64 or AArch64: N64, PS1/PS2, GameCube/Wii and other MIPS or PowerPC targets. |
 | `recomp-mcp` | agent | MCP server: functions, xrefs, strings, disassembly, lifted C, RTTI, coverage for AI agents. | You want an AI agent to explore a binary. |

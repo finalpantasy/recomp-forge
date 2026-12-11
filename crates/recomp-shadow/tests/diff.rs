@@ -86,13 +86,13 @@ fn skipped_and_extra_calls_resync() {
 fn string_arg_and_return_differences() {
     let o = jsonl(&[
         (1, "getenv", Some("HOME"), Some(0x7f00_0000_5000)),
-        (1, "open", Some("/game/base.scs"), Some(3)),
+        (1, "open", Some("/game/base.pak"), Some(3)),
         (1, "close", None, Some(0)),
         (1, "read", None, Some(0)),
     ]);
     let r = jsonl(&[
         (1, "getenv", Some("HOME"), Some(0x7f00_0000_9000)),
-        (1, "open", Some("/game/base.scs"), Some(3)),
+        (1, "open", Some("/game/base.pak"), Some(3)),
         (1, "close", None, Some(u64::MAX)),
         (1, "read", None, Some(0)),
     ]);
@@ -103,15 +103,15 @@ fn string_arg_and_return_differences() {
     assert_eq!(d[0].orig[0].sym, "close");
     assert_eq!(d[0].recomp[0].ret, Some(u64::MAX));
 
-    let r2 = jsonl(&[(1, "getenv", Some("HOME"), None), (1, "open", Some("/game/other.scs"), Some(3)), (1, "close", None, None), (1, "read", None, None)]);
+    let r2 = jsonl(&[(1, "getenv", Some("HOME"), None), (1, "open", Some("/game/other.pak"), Some(3)), (1, "close", None, None), (1, "read", None, None)]);
     let rep = run(&o, &r2, &Opts::default());
     assert_eq!(rep.threads[0].divergences[0].kind, Kind::Str);
 }
 
 #[test]
 fn path_prefix_map_aligns_roots() {
-    let o = jsonl(&[(1, "open", Some("/mnt/oracle/game/base.scs"), None), (1, "close", None, None), (1, "read", None, None), (1, "write", None, None)]);
-    let r = jsonl(&[(1, "open", Some("/game/base.scs"), None), (1, "close", None, None), (1, "read", None, None), (1, "write", None, None)]);
+    let o = jsonl(&[(1, "open", Some("/mnt/oracle/game/base.pak"), None), (1, "close", None, None), (1, "read", None, None), (1, "write", None, None)]);
+    let r = jsonl(&[(1, "open", Some("/game/base.pak"), None), (1, "close", None, None), (1, "read", None, None), (1, "write", None, None)]);
     assert_eq!(run(&o, &r, &Opts::default()).threads[0].divergences[0].kind, Kind::Str);
     let opts = Opts { map_orig: vec![("/mnt/oracle/game".into(), "/game".into())], ..Default::default() };
     assert!(run(&o, &r, &opts).threads[0].divergences.is_empty());

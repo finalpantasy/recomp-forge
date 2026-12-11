@@ -17,12 +17,12 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "recomp-rtti", group: "analysis", purpose: "Recover C++ classes, bases and vtables from MSVC or Itanium RTTI.", when: "The binary is C++ with RTTI (doctor says so)." },
     Tool { name: "recomp-tables", group: "analysis", purpose: "Mine name/offset/type registration tables into struct layouts.", when: "Reflection-style engines that register fields by name." },
     Tool { name: "recomp-db", group: "analysis", purpose: "Cross-reference database: callers, xrefs, strings, constants, vtables, imports.", when: "You want to read the program: who calls this, who uses this string." },
-    Tool { name: "recomp-sigs", group: "naming", purpose: "Build signatures from .lib/.a/.obj files you have and name matching functions.", when: "Statically linked CRT or middleware whose libraries you own." },
+    Tool { name: "recomp-sigs", group: "naming", purpose: "Build signatures from .lib/.a/.obj files you have (or read Ghidra .fidb databases) and name matching functions, FID-style.", when: "Statically linked CRT or middleware whose libraries you own." },
     Tool { name: "recomp-match", group: "naming", purpose: "Match functions between two builds and carry names across.", when: "You have names for one version and want them on another." },
     Tool { name: "recomp-export", group: "naming", purpose: "Import Ghidra or REA analysis into program.json; diff, union and merge analyses.", when: "You already analyzed the binary in Ghidra, or want to combine name sources." },
     Tool { name: "recomp-nx", group: "format", purpose: "Read Switch NSO, NRO, PFS0, HFS0 (NCA with your keys) and convert to an AArch64 ELF.", when: "The binary is a Switch container." },
     Tool { name: "recomp-lift", group: "translation", purpose: "Lift functions to IR, then C or Rust source.", when: "After cfg: this makes the recompiled source." },
-    Tool { name: "recomp-hle", group: "translation", purpose: "Generate stub skeletons for PE imports, Switch symbols, Linux imports, Switch IPC.", when: "Listing what the OS or SDK layer must provide." },
+    Tool { name: "recomp-hle", group: "translation", purpose: "Generate stub skeletons for PE imports, Switch symbols, Linux imports, Switch IPC; check an HLE layer against a signature DB (Box64 data) for wrong argument counts and widths.", when: "Listing what the OS or SDK layer must provide, or linting your stubs." },
     Tool { name: "recomp-build", group: "build", purpose: "Cached parallel clang build of lifted C into one library.", when: "Optimized (clang) build; rebuilds only changed units." },
     Tool { name: "recomp-clift", group: "build", purpose: "Cranelift backend: compile the IR straight to objects and link; no C.", when: "Fast whole-game build (about 18 s for 160k functions)." },
     Tool { name: "recomp-boot-pe", group: "runtime", purpose: "Load and run a recompiled Windows x64 PE on Windows; imports bind to the host DLLs.", when: "Running the output for a Windows x64 PE guest." },
@@ -36,6 +36,8 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "recomp-oracle", group: "verify", purpose: "Diff one function against its recompiled version on random inputs, with shrinking.", when: "One function is suspect." },
     Tool { name: "recomp-e2e", group: "verify", purpose: "Test-only: the whole Switch pipeline on a generated corpus, checked against Unicorn.", when: "Seeing the Switch path work end to end; regression check." },
     Tool { name: "recomp-names", group: "analysis", purpose: "Name stripped functions from RTTI vtables, log and assert strings, import wrappers and call-graph propagation, with confidence and evidence.", when: "The binary has no symbols and you want readable names." },
+    Tool { name: "recomp-shadow", group: "verify", purpose: "Log every library call of the original Linux binary under WSL2 (LD_AUDIT) and diff it against the recompiled run.", when: "The recompiled build behaves differently and you want the first call where it diverges." },
+    Tool { name: "recomp-pcode", group: "translation", purpose: "Lift any CPU Ghidra has a Sleigh spec for (MIPS and PowerPC tested) into the shared IR via p-code.", when: "The game is not x86-64 or AArch64: N64, PS1/PS2, GameCube/Wii and other MIPS or PowerPC targets." },
     Tool { name: "recomp-mcp", group: "agent", purpose: "MCP server: functions, xrefs, strings, disassembly, lifted C, RTTI, coverage for AI agents.", when: "You want an AI agent to explore a binary." },
 ];
 
