@@ -6,6 +6,8 @@ pub mod diff;
 pub mod dll;
 pub mod emu;
 pub mod fixtures;
+#[cfg(all(windows, target_arch = "x86_64", feature = "forms"))]
+pub mod forms;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod native;
 

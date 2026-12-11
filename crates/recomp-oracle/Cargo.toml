@@ -9,8 +9,9 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["unicorn"]
+default = ["unicorn", "forms"]
 unicorn = ["dep:unicorn-engine"]
+forms = []
 
 [dependencies]
 serde.workspace = true
@@ -23,3 +24,10 @@ rand.workspace = true
 toml = "0.8"
 libloading = "0.8"
 unicorn-engine = { version = "2", optional = true }
+recomp-core.workspace = true
+recomp-lift = { path = "../recomp-lift" }
+recomp-clift = { path = "../recomp-clift" }
+iced-x86 = { workspace = true, features = ["encoder"] }
+cranelift-codegen = "0.136"
+cranelift-jit = "0.136"
+cranelift-module = "0.136"

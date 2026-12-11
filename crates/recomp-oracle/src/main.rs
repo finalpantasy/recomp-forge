@@ -44,6 +44,34 @@ enum Cmd {
         #[arg(long, default_value_t = 1)]
         seed: u64,
     },
+    /// Sweep every instruction form of a program against the host CPU through the interpreter, C and Cranelift (Windows x86-64).
+    #[cfg(all(windows, target_arch = "x86_64", feature = "forms"))]
+    Forms {
+        binary: PathBuf,
+        #[arg(long)]
+        program: PathBuf,
+        /// Testable forms taken by site count.
+        #[arg(long, default_value_t = 300)]
+        top: usize,
+        /// Also every form with fewer sites than this.
+        #[arg(long, default_value_t = 10)]
+        rare: u64,
+        #[arg(long, default_value_t = 500)]
+        cases: usize,
+        #[arg(long, default_value_t = 6)]
+        variants: usize,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Only forms whose text contains this.
+        #[arg(long)]
+        filter: Option<String>,
+        /// Markdown report path.
+        #[arg(long, short = 'o')]
+        out: Option<PathBuf>,
+        /// Scratch directory for the generated C and DLLs.
+        #[arg(long)]
+        work_dir: Option<PathBuf>,
+    },
     /// Run built-in fixtures (correct candidates must pass, wrong ones must be caught).
     SelfTest {
         #[arg(long, default_value_t = 2000)]
@@ -149,6 +177,8 @@ fn self_test(iters: u64) -> Result<()> {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
+        #[cfg(all(windows, target_arch = "x86_64", feature = "forms"))]
+        Cmd::Forms { binary, program, top, rare, cases, variants, seed, filter, out, work_dir } => run_forms(binary, program, top, rare, cases, variants, seed, filter, out, work_dir),
         Cmd::SelfTest { iters } => self_test(iters),
         Cmd::CompareRefs { case, iters, seed } => {
             let case = Case::from_path(&case)?;
@@ -181,4 +211,69 @@ fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64", feature = "forms"))]
+#[derive(serde::Deserialize)]
+struct MiniBlock {
+    start: recomp_core::Addr,
+    end: recomp_core::Addr,
+}
+#[cfg(all(windows, target_arch = "x86_64", feature = "forms"))]
+#[derive(serde::Deserialize)]
+struct MiniFn {
+    #[serde(default)]
+    blocks: Vec<MiniBlock>,
+}
+#[cfg(all(windows, target_arch = "x86_64", feature = "forms"))]
+#[derive(serde::Deserialize)]
+struct MiniProgram {
+    functions: Vec<MiniFn>,
+}
+
+#[cfg(all(windows, target_arch = "x86_64", feature = "forms"))]
+#[allow(clippy::too_many_arguments)]
+fn run_forms(
+    binary: PathBuf,
+    program: PathBuf,
+    top: usize,
+    rare: u64,
+    cases: usize,
+    variants: usize,
+    seed: u64,
+    filter: Option<String>,
+    out: Option<PathBuf>,
+    work_dir: Option<PathBuf>,
+) -> Result<()> {
+    use recomp_oracle::forms;
+    let img = recomp_core::Image::load(&binary)?;
+    let f = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(&program).with_context(|| format!("opening {}", program.display()))?);
+    let p: MiniProgram = serde_json::from_reader(f).context("parsing the program (only function blocks are read)")?;
+    let mut blocks: Vec<(u64, u64)> = p.functions.iter().flat_map(|f| f.blocks.iter().map(|b| (b.start.0, b.end.0))).filter(|(s, e)| e > s).collect();
+    blocks.sort_unstable();
+    blocks.dedup();
+    drop(p);
+    let all = forms::enumerate(&img, &blocks);
+    eprintln!("{} distinct forms over {} blocks", all.len(), blocks.len());
+    let mut cfg = forms::Config { top, rare, cases, variants, seed, filter, ..Default::default() };
+    if let Some(w) = work_dir {
+        cfg.work_dir = w;
+    }
+    let sel = forms::select(&all, &cfg);
+    eprintln!("{} forms selected", sel.len());
+    let sw = forms::sweep(&sel, &cfg)?;
+    let md = forms::render_md(&all, &sel, &sw, &cfg);
+    let tested = sw.forms.iter().filter(|f| f.cases > 0).count();
+    let bad = sw.forms.iter().filter(|f| f.failing_cases > 0).count();
+    eprintln!("forms tested {tested}, forms with mismatches {bad}, cause groups {}", sw.groups.len());
+    match out {
+        Some(p) => {
+            if let Some(d) = p.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::write(&p, md).with_context(|| format!("writing {}", p.display()))?;
+        }
+        None => println!("{md}"),
+    }
+    Ok(())
 }
