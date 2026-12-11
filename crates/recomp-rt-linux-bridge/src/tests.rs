@@ -149,7 +149,7 @@ fn fmod_studio_system_nosound_and_guest_callback() {
         "no export: {:?}",
         rep.fmod.stubbed
     );
-    assert_eq!(rep.fmod.mapped, 75);
+    assert_eq!(rep.fmod.mapped, 77);
 
     // Studio::System::create(System**, headerversion): try header versions until the DLL accepts.
     let slot = rt.heap_alloc(16, 16);

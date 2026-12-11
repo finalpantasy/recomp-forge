@@ -552,14 +552,19 @@ pub fn lookup(name: &str) -> Option<HostFn> {
             let v = sc::sys(rt, &mut regs, 20, [r.arg(0), r.arg(1), r.arg(2), 0, 0, 0]);
             ret_sys(rt, r, v)
         },
-        "select" | "poll" | "ppoll" => |rt, r| {
-            // nothing is ever ready; poll(fds, n, ms) sleeps for the timeout (capped)
-            let ms = r.arg(2) as i32;
-            if ms > 0 {
-                std::thread::sleep(Duration::from_millis(ms.min(50) as u64));
-            }
-            let _ = rt;
-            r.set_ret(0)
+        // nothing is ever ready: each sleeps for its timeout (capped at 50 ms) and reports 0 ready
+        "poll" => |_, r| idle_wait(r, r.arg(2) as i32 as i64),
+        // ppoll(fds, n, const struct timespec *tmo, sigmask): null waits forever
+        "ppoll" => |rt, r| {
+            let t = r.arg(2);
+            let ms = if t == 0 { -1 } else { (rt.mem.read_u64(t) as i64) * 1000 + (rt.mem.read_u64(t + 8) as i64) / 1_000_000 };
+            idle_wait(r, ms)
+        },
+        // select(n, readfds, writefds, exceptfds, struct timeval *tmo): the timeout is arg 4
+        "select" => |rt, r| {
+            let t = r.arg(4);
+            let ms = if t == 0 { -1 } else { (rt.mem.read_u64(t) as i64) * 1000 + (rt.mem.read_u64(t + 8) as i64) / 1000 };
+            idle_wait(r, ms)
         },
         "uname" => |rt, r| {
             let mut regs = r.clone();
@@ -667,4 +672,14 @@ pub fn lookup(name: &str) -> Option<HostFn> {
         _ => return None,
     };
     Some(f)
+}
+
+/// poll/ppoll/select with nothing ever ready: sleep for the timeout (negative = forever), capped at
+/// 50 ms so callers that loop keep running, then report 0 ready descriptors.
+fn idle_wait(r: &mut Regs, ms: i64) {
+    let ms = if ms < 0 { 50 } else { ms.min(50) };
+    if ms > 0 {
+        std::thread::sleep(Duration::from_millis(ms as u64));
+    }
+    r.set_ret(0)
 }

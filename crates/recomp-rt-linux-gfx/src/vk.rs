@@ -101,6 +101,9 @@ fn vk_create_instance(rt: &Arc<Runtime>, r: &mut Regs) {
 /// Pool-thunk commands that carry nested guest pointers: `vkCreateDevice` and the debug messenger
 /// creators translate their create-info, and every command with a `pAllocator` gets a host one.
 pub fn special(rt: &Arc<Runtime>, r: &mut Regs, name: &str, target: usize) -> bool {
+    if let Some(i) = out_chain_arg(name) {
+        return out_chain_call(rt, r, target, i);
+    }
     let (info, alloc) = (crate::vkxlate::info_arg(name), crate::vkxlate::allocator_arg(name));
     if info.is_none() && alloc.is_none() {
         return false;
@@ -182,4 +185,43 @@ pub fn lookup(name: &str) -> Option<HostFn> {
         n if n.len() > 2 && n.starts_with("vk") && n.as_bytes()[2].is_ascii_uppercase() => return pool::thunk_for(n, float_sig(n)),
         _ => return None,
     })
+}
+
+/// Query commands whose output struct (argument index) carries a `pNext` chain of output structs
+/// the driver fills (VkPhysicalDeviceProperties2 and friends). Their sizes are not needed: the
+/// chain stays in guest memory and only its `pNext` links are switched to host addresses.
+fn out_chain_arg(name: &str) -> Option<usize> {
+    let n = name.strip_suffix("KHR").unwrap_or(name);
+    Some(match n {
+        "vkGetPhysicalDeviceProperties2" | "vkGetPhysicalDeviceFeatures2" | "vkGetPhysicalDeviceMemoryProperties2" => 1,
+        "vkGetPhysicalDeviceFormatProperties2" => 2,
+        _ => return None,
+    })
+}
+
+/// Rewrite every `pNext` in the guest chain at `g` to its host address; returns the originals.
+fn chain_to_host(rt: &Runtime, g: u64) -> Vec<(u64, u64)> {
+    let mut saved = vec![];
+    let mut s = g;
+    while s != 0 && saved.len() < 64 && rt.mem.contains(s, 16) {
+        let next = rt.mem.read_u64(s + 8);
+        if next == 0 || !rt.mem.contains(next, 16) {
+            break;
+        }
+        saved.push((s + 8, next));
+        rt.mem.write_u64(s + 8, to_host(rt, next));
+        s = next;
+    }
+    saved
+}
+
+fn out_chain_call(rt: &Arc<Runtime>, r: &mut Regs, target: usize, i: usize) -> bool {
+    let a = pool::read_args(rt, r, "");
+    let saved = chain_to_host(rt, r.arg(i));
+    let ret = unsafe { pool::call_win64(target, &a, false) };
+    for (field, v) in saved.into_iter().rev() {
+        rt.mem.write_u64(field, v);
+    }
+    r.set_ret(ret);
+    true
 }

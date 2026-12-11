@@ -13,7 +13,12 @@ macro_rules! r {
         }
     };
 }
-pub static FMOD_ROWS: [Row; 75] = [
+pub static FMOD_ROWS: [Row; 77] = [
+    // C API; userdata is an opaque guest value (SetUserData passes it raw, "u"), handed back as is
+    r!("FMOD_Sound_GetUserData", "FMOD5_Sound_GetUserData", "fmod", "pp"),
+    // static C function: GUID text "{xxxxxxxx-...}" to FMOD_GUID; stubbed, it left every bus ID zero
+    // and the game logged "[sound] Failed to create system buses"
+    r!("FMOD_Studio_ParseID", "FMOD_Studio_ParseID", "fmodstudio", "pp"),
     r!("_ZN4FMOD7Channel11getPositionEPjj", "FMOD5_Channel_GetPosition", "fmod", "ppi"),
     r!("_ZN4FMOD7Channel11setPositionEjj", "FMOD5_Channel_SetPosition", "fmod", "pii"),
     r!("_ZN4FMOD7Channel11setPriorityEi", "FMOD5_Channel_SetPriority", "fmod", "pi"),
@@ -35,7 +40,7 @@ pub static FMOD_ROWS: [Row; 75] = [
     r!("_ZN4FMOD3DSP7getTypeEP13FMOD_DSP_TYPE", "FMOD5_DSP_GetType", "fmod", "pp"),
     r!("_ZN4FMOD3DSP9getBypassEPb", "FMOD5_DSP_GetBypass", "fmod", "pB"),
     r!("_ZN4FMOD3DSP9setBypassEb", "FMOD5_DSP_SetBypass", "fmod", "pb"),
-    r!("_ZN4FMOD5Sound11setUserDataEPv", "FMOD5_Sound_SetUserData", "fmod", "pp"),
+    r!("_ZN4FMOD5Sound11setUserDataEPv", "FMOD5_Sound_SetUserData", "fmod", "pu"),
     r!("_ZN4FMOD5Sound12getOpenStateEP14FMOD_OPENSTATEPjPbS4_", "FMOD5_Sound_GetOpenState", "fmod", "pppBB"),
     r!("_ZN4FMOD5Sound7releaseEv", "FMOD5_Sound_Release", "fmod", "p"),
     r!("_ZN4FMOD5Sound9getLengthEPjj", "FMOD5_Sound_GetLength", "fmod", "ppi"),
