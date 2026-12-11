@@ -68,6 +68,12 @@ pub enum FpOp {
     XDiv,
     /// SQRTSS/SQRTSD/SQRTPS/SQRTPD of `a`.
     XSqrt,
+    /// RCPSS/RCPPS of `a`. The interpreter and non-x86 hosts give the exactly rounded
+    /// `1 / a` (QEMU's model); the C runtime on an x86-64 host uses the host's own RCPSS, so
+    /// the recomp returns what the player's CPU returns (the bits differ between vendors).
+    XRcp,
+    /// RSQRTSS/RSQRTPS of `a`: like [`FpOp::XRcp`], with `1 / sqrt(a)` (two roundings).
+    XRsqrt,
     /// MINSS & co: `a < b ? a : b` (so a NaN in either operand, or two zeros, give `b`).
     XMin,
     /// MAXSS & co: `a > b ? a : b`.
@@ -123,6 +129,8 @@ impl FpOp {
             FpOp::XMax => 36,
             FpOp::XComi => 37,
             FpOp::XCmp(p) => 40 + (p & 7) as u32,
+            FpOp::XRcp => 52,
+            FpOp::XRsqrt => 53,
             FpOp::XToInt { bits, trunc } => 48 + trunc as u32 + 2 * (bits == 64) as u32,
             FpOp::Div128 { signed, part } => 60 + signed as u32 + 2 * part as u32,
         }
@@ -353,6 +361,15 @@ macro_rules! fp_width {
                     };
                     let u = r.to_bits();
                     (if isnan(u) { XDNAN } else { u }) as u64
+                }
+                FpOp::XRcp | FpOp::XRsqrt => {
+                    let one = (1.0 as $f).to_bits() as u64;
+                    let x = if op == FpOp::XRsqrt {
+                        $name(FpOp::XSqrt, a, 0, 0)
+                    } else {
+                        a
+                    };
+                    $name(FpOp::XDiv, one, x, 0)
                 }
                 FpOp::XMin => (if fa < fb { ua } else { ub }) as u64,
                 FpOp::XMax => (if fa > fb { ua } else { ub }) as u64,

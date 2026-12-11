@@ -79,6 +79,24 @@ static inline uint64_t rf_rsqrt_scaled(uint64_t fr, int64_t exp, int is32) {
 #ifndef RF_X86_X87_NAN
 #define RF_X86_X87_NAN 0
 #endif
+/* RCPSS/RSQRTSS (ops 52, 53): on an x86 host the host instruction, so the recomp returns
+   the player's CPU's 12-bit estimate (Intel and AMD differ); elsewhere, or with
+   RF_X86_EXACT_RCP=1 (default in RF_X86_X87_NAN oracle builds, since Unicorn computes it
+   exactly), the exactly rounded 1 / x and 1 / sqrt(x). */
+#ifndef RF_X86_EXACT_RCP
+#define RF_X86_EXACT_RCP RF_X86_X87_NAN
+#endif
+#if (defined(__x86_64__) || defined(__i386__)) && defined(__SSE__) && !RF_X86_EXACT_RCP
+#include <xmmintrin.h>
+#define RF_HOST_RCP 1
+static inline float rf_hrcp(float x, int sq) {
+    __m128 v = _mm_set_ss(x);
+    return _mm_cvtss_f32(sq ? _mm_rsqrt_ss(v) : _mm_rcp_ss(v));
+}
+#else
+#define RF_HOST_RCP 0
+static inline float rf_hrcp(float x, int sq) { (void)sq; return x; }
+#endif
 /* x86 SSE NaN choice for a two-operand op with at least one NaN, quieted. Hardware (Intel SDM
    vol. 1 table 4-7): the first operand if it is a NaN, else the second. With
    RF_X86_X87_NAN=1 the x87 rule QEMU/Unicorn applies to SSE too: a quiet NaN beats a
@@ -183,6 +201,12 @@ static inline uint64_t rf_fpop##N(int op, uint64_t xa, uint64_t xb, uint64_t xc)
         if (rf_isnan##N(ua)) return (U)(ua | (U)(QB)); \
         u = rf_fbits##N(SQRT(a)); \
         return rf_isnan##N(u) ? (U)((U)(DNAN) | (U)(SIGN)) : u; \
+    } \
+    case 52: case 53: { \
+        if (RF_HOST_RCP && (N) == 32) { \
+            float h = rf_hrcp((float)a, op == 53); uint32_t hb; memcpy(&hb, &h, 4); return hb; \
+        } \
+        return rf_fpop##N(33, rf_fbits##N((F)1), op == 53 ? rf_fpop##N(34, xa, 0, 0) : xa, 0); \
     } \
     case 35: return a < b ? ua : ub; \
     case 36: return a > b ? ua : ub; \

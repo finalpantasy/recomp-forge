@@ -174,9 +174,11 @@ handled instruction equals iced-x86's Intel formatter: 0 disagreements).
 Native-hardware pass (Windows x86-64 hosts, `recomp-oracle --ref native`): both oracle tests also diff
 the lifted DLL built WITHOUT `-DRF_X86_X87_NAN` (the shipped hardware NaN rule) against the original
 code running on the host CPU. Integer corpus: 0 of 80 mismatching; native vs Unicorn 0 of 80 differing.
-SSE corpus: the 18 NaN-carrying cases match hardware exactly; 6 of 88 differ and are findings, not
-lifter edits: `rcp_ss` and `ps_ops` (rcpss/rcpps/rsqrtps return a CPU-vendor-specific estimate) and
-`shld64`/`shrd32` at -O1 (AF is undefined after shld/shrd).
+SSE corpus: the 18 NaN-carrying cases match hardware exactly. RCPSS/RCPPS/RSQRTSS/RSQRTPS run the
+host instruction in the shipped build (the estimate differs between Intel and AMD, so the recomp
+matches the CPU it runs on) and the exact QEMU value under `-DRF_X86_X87_NAN=1` or
+`-DRF_X86_EXACT_RCP=1`. The remaining differences are findings, not lifter edits: `shld64`/`shrd32`
+at -O1 (AF is undefined after shld/shrd).
 
 `recomp-lift <pe> --program <json> --stats-only --top-unhandled 25` prints coverage without
 writing source.

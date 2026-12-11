@@ -276,11 +276,11 @@ fn x64_sse_lifted_c_matches_unicorn() {
         for r in &refs {
             eprintln!("{r}");
         }
-        // Findings, not lifter changes: rcpss/rcpps/rsqrtps return a vendor-specific approximation (the
-        // lifter matches the table Unicorn uses; this host CPU differs), and shld/shrd leave AF undefined.
-        const FINDINGS: [&str; 3] = ["rcp_ss", "ps_ops", "shld64"];
+        // Findings, not lifter changes: shld/shrd leave AF undefined. (rcpss/rsqrtss run the host
+        // instruction in this build, so their vendor-specific estimates match.)
+        const FINDINGS: [&str; 1] = ["shld64"];
         let (known, unknown): (Vec<_>, Vec<_>) = native.iter().partition(|m| FINDINGS.iter().any(|n| m.starts_with(&format!("--- -O1 {n} ")) || m.starts_with(&format!("--- -O2 {n} "))) || m.contains(" shrd32 "));
-        eprintln!("NATIVE: {} known findings (rcp/rsqrt estimates, undefined AF on shld/shrd), {} others", known.len(), unknown.len());
+        eprintln!("NATIVE: {} known findings (undefined AF on shld/shrd), {} others", known.len(), unknown.len());
         assert!(unknown.is_empty(), "{} functions differ from native hardware:\n{}", unknown.len(), unknown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n"));
     } else {
         eprintln!("NOTE: no native x86-64 Windows host; skipped the native-hardware pass");

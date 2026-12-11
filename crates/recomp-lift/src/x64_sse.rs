@@ -5,9 +5,10 @@
 //! scalar `ss`/`sd` forms work on the low lane and keep the rest of the destination, packed
 //! `ps` forms are two `S2` ops, `pd` forms two `D` ops. Every op assumes MXCSR = 0x1F80
 //! (LDMXCSR/STMXCSR move the register but rounding-mode changes are not modelled).
-//! RCPSS/RCPPS and RSQRTSS/RSQRTPS are modelled as QEMU (and so Unicorn) does: an exactly
-//! rounded `1 / x` and `1 / sqrt(x)`. Real CPUs return a 12-bit approximation whose bits
-//! differ between Intel and AMD, so no single answer matches hardware. Alignment faults of
+//! RCPSS/RCPPS and RSQRTSS/RSQRTPS lift to [`FpOp::XRcp`]/[`FpOp::XRsqrt`]: the C runtime on
+//! an x86 host runs the host's own instruction (the 12-bit estimate differs between Intel and
+//! AMD, so the recomp matches the CPU it runs on); the interpreter, other hosts and the
+//! Unicorn oracle builds give QEMU's exactly rounded `1 / x` and `1 / sqrt(x)`. Alignment faults of
 //! MOVAPS-style accesses are not modelled.
 use super::*;
 use iced_x86::EncodingKind;
@@ -373,15 +374,12 @@ impl Xb {
                     M::Sqrtps | M::Rcpps | M::Rsqrtps => FTy::S2,
                     _ => FTy::S,
                 };
-                let one = Val::C(if ty == FTy::S2 { 0x3f80_0000_3f80_0000 } else { 0x3f80_0000 });
-                let f = |s: &mut Self, x: Val| match mn {
-                    M::Rcpss | M::Rcpps => s.fpop(FpOp::XDiv, ty, one, x, z),
-                    M::Rsqrtss | M::Rsqrtps => {
-                        let q = s.fpop(FpOp::XSqrt, ty, x, z, z);
-                        s.fpop(FpOp::XDiv, ty, one, q, z)
-                    }
-                    _ => s.fpop(FpOp::XSqrt, ty, x, z, z),
+                let op = match mn {
+                    M::Rcpss | M::Rcpps => FpOp::XRcp,
+                    M::Rsqrtss | M::Rsqrtps => FpOp::XRsqrt,
+                    _ => FpOp::XSqrt,
                 };
+                let f = |s: &mut Self, x: Val| s.fpop(op, ty, x, z, z);
                 if scalar {
                     let r = f(self, b.0);
                     self.set_scalar(d, ty == FTy::S, r);
