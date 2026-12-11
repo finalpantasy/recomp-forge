@@ -33,6 +33,31 @@ struct Args {
     /// x86-64 C: write protos.h and about N unit_NNNN.c files of similar size instead of lifted.c.
     #[arg(long, default_value_t = 0)]
     shards: usize,
+    /// With --shards: a function of at least N emitted lines gets a unit of its own (0: off).
+    #[arg(long, default_value_t = 5000)]
+    big_fn_lines: usize,
+    /// With --shards: compile big functions with `optnone, noinline`.
+    #[arg(long)]
+    big_fn_optnone: bool,
+    /// With --shards: export these guest entries (comma list, hex or decimal) by name; repeatable.
+    /// Every other function is hidden; the dispatch table is always exported.
+    #[arg(long, value_delimiter = ',')]
+    export: Vec<String>,
+    /// With --shards: also export the program entry.
+    #[arg(long)]
+    export_entry: bool,
+    /// With --shards: export every function (the pre-0.2 behavior; breaks the PE 65,535 name cap).
+    #[arg(long)]
+    export_all: bool,
+    /// With --shards: also write a build file (`ninja`: build.ninja with a precompiled protos.h).
+    #[arg(long)]
+    emit_build: Option<String>,
+    /// With --emit-build: the C compiler command.
+    #[arg(long, default_value = "x86_64-w64-mingw32-clang")]
+    build_cc: String,
+    /// With --emit-build: compile flags.
+    #[arg(long, default_value = "-O1 -w")]
+    build_cflags: String,
     /// Lift and print statistics only; write no source.
     #[arg(long)]
     stats_only: bool,
@@ -74,10 +99,41 @@ fn main() -> Result<()> {
             }
             ("c", true) if a.shards > 0 => {
                 std::fs::write(out.join("recomp_rt.h"), c_backend::runtime_header_x64())?;
-                let (p, units) = c_backend::emit_sharded_x64(&funcs, a.shards);
-                std::fs::write(out.join("protos.h"), p)?;
-                for (i, u) in units.iter().enumerate() {
+                let exports = if a.export_all {
+                    c_backend::Exports::All
+                } else {
+                    let mut set: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+                    for s in &a.export {
+                        set.insert(s.parse::<Addr>().map_err(anyhow::Error::from)?.0);
+                    }
+                    if a.export_entry {
+                        set.insert(img.entry.0);
+                    }
+                    c_backend::Exports::Only(set)
+                };
+                let opts = c_backend::ShardOpts {
+                    shards: a.shards,
+                    big_fn_lines: a.big_fn_lines,
+                    big_fn_optnone: a.big_fn_optnone,
+                    exports,
+                };
+                let sh = c_backend::emit_sharded_x64_opts(&funcs, &opts);
+                std::fs::write(out.join("protos.h"), &sh.protos)?;
+                std::fs::write(out.join("dispatch.c"), &sh.dispatch)?;
+                for (i, u) in sh.units.iter().enumerate() {
                     std::fs::write(out.join(format!("unit_{i:04}.c")), u)?;
+                }
+                let big = sh.info.iter().filter(|u| u.big).count();
+                let max = sh.info.iter().map(|u| u.cost).fold(0.0, f64::max);
+                let mean = sh.info.iter().map(|u| u.cost).sum::<f64>() / sh.info.len().max(1) as f64;
+                eprintln!("units: {} ({} big-function), max cost {:.0}, mean {:.0}", sh.info.len(), big, max, mean);
+                match a.emit_build.as_deref() {
+                    None => {}
+                    Some("ninja") => std::fs::write(
+                        out.join("build.ninja"),
+                        c_backend::ninja_build(sh.units.len(), &a.build_cc, &a.build_cflags, "lifted.dll"),
+                    )?,
+                    Some(o) => bail!("unknown --emit-build {o} (only: ninja)"),
                 }
             }
             ("c", true) => {

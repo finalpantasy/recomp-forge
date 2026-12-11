@@ -543,6 +543,8 @@ fn x64_op_line(op: &Op) -> Option<String> {
         Op::WriteReg { reg, v } if (XMM0..XMM0 + 32).contains(&reg) => {
             format!("rf_xset(r, {}, {});", reg - XMM0, val(v))
         }
+        Op::ReadReg { dst, reg: crate::x64::FS_BASE } => format!("uint64_t t{dst} = rf_seg_base(r, 0);"),
+        Op::ReadReg { dst, reg: crate::x64::GS_BASE } => format!("uint64_t t{dst} = rf_seg_base(r, 1);"),
         Op::ReadReg { dst, reg: MXCSR } => format!("uint64_t t{dst} = r->mxcsr;"),
         Op::WriteReg { reg: MXCSR, v } => format!("r->mxcsr = {} & 0xffffffffull;", val(v)),
         Op::ReadReg { dst, reg } => match flag_bit(reg) {
@@ -558,6 +560,7 @@ fn x64_op_line(op: &Op) -> Option<String> {
             None if reg == RIP => format!("r->rip = {};", val(v)),
             None => format!("r->gpr[{reg}] = {};", val(v)),
         },
+        Op::Unhandled { addr, word } if word == crate::x64::CPUID_WORD => format!("r->rip = 0x{addr:x}ull; rf_cpuid(r);"),
         Op::Unhandled { addr, word } => format!(
             "r->rip = 0x{addr:x}ull; rf_unhandled(r, m, 0x{addr:x}ull, 0x{word:08x}u);"
         ),
@@ -575,41 +578,224 @@ pub fn runtime_header_x64() -> String {
             "typedef struct { uint64_t gpr[16]; uint64_t rip; uint64_t rflags; uint8_t xmm[16][16]; uint64_t mxcsr; } GuestRegsX64;\ntypedef GuestRegsX64 GuestRegs;\n/* xmm<n> is IR registers 2n (bits 63..0) and 2n+1 (bits 127..64). */\nstatic inline uint64_t rf_xget(const GuestRegsX64 *r, int i) { uint64_t x; __builtin_memcpy(&x, &r->xmm[i >> 1][(i & 1) * 8], 8); return x; }\nstatic inline void rf_xset(GuestRegsX64 *r, int i, uint64_t x) { __builtin_memcpy(&r->xmm[i >> 1][(i & 1) * 8], &x, 8); }",
         )
         .replace("void rf_dispatch(GuestRegsA64 *r", "void rf_dispatch(GuestRegsX64 *r")
-        .replace("void rf_unhandled(GuestRegsA64 *r", "void rf_unhandled(GuestRegsX64 *r");
+        .replace("void rf_unhandled(GuestRegsA64 *r", "void rf_unhandled(GuestRegsX64 *r")
+        .replace("static inline uint8_t *rf_host", X64_HOOKS_DECL);
     debug_assert!(h.contains("GuestRegsX64 GuestRegs") && h.contains("rf_unhandled(GuestRegsX64"));
     h
 }
 
-/// x86-64 output split into `n` translation units of similar size (by IR op count).
-/// Returns (`protos.h` text, one source text per non-empty unit). Each unit includes
-/// `recomp_rt.h` and `protos.h`.
-pub fn emit_sharded_x64(funcs: &[Func], n: usize) -> (String, Vec<String>) {
-    let lifted: BTreeMap<u64, String> = funcs
-        .iter()
-        .map(|f| (f.entry_addr, f.name.clone()))
-        .collect();
-    let mut protos = String::from("#include \"recomp_rt.h\"\n");
-    for f in funcs {
-        let _ = writeln!(protos, "void {}({} *r, GuestMem *m);", f.name, regs_ty(true));
+/// Runtime hooks and the dispatch lookup declared in the x86-64 `recomp_rt.h`. The hooks belong to
+/// the runtime (the HLE layer): `rf_seg_base` returns the FS (0) or GS (1) base of the running
+/// guest thread, `rf_cpuid` runs CPUID on the register file (reads rax and rcx, writes rax, rbx,
+/// rcx, rdx). `rf_lookup` is generated (`dispatch.c`) and maps a guest address to its lifted function.
+const X64_HOOKS_DECL: &str = "/* Symbol visibility of generated functions: hidden unless chosen for export. */
+#define RF_HIDDEN __attribute__((visibility(\"hidden\")))
+#ifdef _WIN32
+#define RF_EXPORT __declspec(dllexport)
+#else
+#define RF_EXPORT __attribute__((visibility(\"default\")))
+#endif
+#define RF_OPTNONE __attribute__((optnone, noinline))
+/* Runtime hooks (HLE layer). */
+uint64_t rf_seg_base(GuestRegsX64 *r, int seg); /* 0 = FS, 1 = GS */
+void rf_cpuid(GuestRegsX64 *r);
+typedef void (*RfFn)(GuestRegsX64 *r, GuestMem *m);
+/* Generated (dispatch.c): the lifted function at a guest entry address, or NULL. */
+RF_EXPORT RfFn rf_lookup(uint64_t addr);
+
+static inline uint8_t *rf_host";
+
+/// Which lifted functions get exported symbols (the rest are hidden).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exports {
+    /// Every function exported (the old behavior).
+    All,
+    /// Only these guest entries; every other function is hidden. The dispatch table is always exported.
+    Only(BTreeSet<u64>),
+}
+
+/// Options for [`emit_sharded_x64_opts`].
+#[derive(Clone, Debug)]
+pub struct ShardOpts {
+    /// Total number of compile units wanted (big-function units included; about, not exactly).
+    pub shards: usize,
+    /// A function with at least this many emitted lines gets a unit of its own.
+    pub big_fn_lines: usize,
+    /// Mark big functions `optnone, noinline` so the compiler skips their optimization passes.
+    pub big_fn_optnone: bool,
+    pub exports: Exports,
+}
+
+impl Default for ShardOpts {
+    fn default() -> Self {
+        ShardOpts { shards: 8, big_fn_lines: 5000, big_fn_optnone: false, exports: Exports::Only(BTreeSet::new()) }
     }
-    let total: usize = funcs.iter().map(|f| f.op_count() + 1).sum();
-    let per = total / n.max(1) + 1;
+}
+
+/// One generated unit and why it is the size it is.
+#[derive(Clone, Debug)]
+pub struct UnitInfo {
+    pub lines: usize,
+    pub cost: f64,
+    pub funcs: usize,
+    pub big: bool,
+}
+
+/// Output of [`emit_sharded_x64_opts`].
+#[derive(Clone, Debug)]
+pub struct Sharded {
+    pub protos: String,
+    /// `dispatch.c`: the sorted address table, `rf_lookup`, and the table exports.
+    pub dispatch: String,
+    pub units: Vec<String>,
+    pub info: Vec<UnitInfo>,
+}
+
+/// Estimated compile cost of a function of `lines` emitted lines. Compiler passes (register
+/// allocation, CSE, dominator work) grow faster than linearly in function size, so a long function
+/// costs more than the same lines spread over many small ones.
+pub fn compile_cost(lines: usize) -> f64 {
+    let l = lines as f64;
+    l * (1.0 + l / 3000.0)
+}
+
+const PROTOS_PRELUDE: &str = "#ifndef RF_PROTOS_H
+#define RF_PROTOS_H
+#include \"recomp_rt.h\"
+";
+
+const UNIT_PRELUDE: &str = "/* Generated by recomp-lift. Do not edit. */\n#include \"protos.h\"\n\n";
+
+/// Assign items (cost, index) to `bins` bins, largest first into the lightest bin (LPT). Returns
+/// the item indexes per bin, each in ascending index order.
+pub fn balance(costs: &[f64], bins: usize) -> Vec<Vec<usize>> {
+    let bins = bins.max(1);
+    let mut order: Vec<usize> = (0..costs.len()).collect();
+    order.sort_by(|&a, &b| costs[b].total_cmp(&costs[a]).then(a.cmp(&b)));
+    let mut load = vec![0.0f64; bins];
+    let mut out = vec![Vec::new(); bins];
+    for i in order {
+        let k = (0..bins).min_by(|&a, &b| load[a].total_cmp(&load[b]).then(a.cmp(&b))).unwrap();
+        load[k] += costs[i];
+        out[k].push(i);
+    }
+    for b in &mut out {
+        b.sort_unstable();
+    }
+    out
+}
+
+/// x86-64 output as `protos.h`, `dispatch.c` and compile units balanced by estimated compile cost
+/// ([`compile_cost`] of the emitted lines). Functions at or over `big_fn_lines` lines each get a
+/// unit; the rest share the remaining units. Every function is hidden unless listed in
+/// `exports`; indirect calls resolve through `rf_lookup` in `dispatch.c`, so no function needs an
+/// exported symbol (a PE exports table stops at 65,535 names).
+pub fn emit_sharded_x64_opts(funcs: &[Func], o: &ShardOpts) -> Sharded {
+    let lifted: BTreeMap<u64, String> = funcs.iter().map(|f| (f.entry_addr, f.name.clone())).collect();
+    let bodies: Vec<String> = funcs
+        .iter()
+        .map(|f| {
+            let mut s = String::new();
+            emit_function_arch(f, &lifted, true, &mut s);
+            s
+        })
+        .collect();
+    let lines: Vec<usize> = bodies.iter().map(|s| s.bytes().filter(|&b| b == b'\n').count()).collect();
+    let big: Vec<bool> = lines.iter().map(|&l| o.big_fn_lines > 0 && l >= o.big_fn_lines).collect();
+    let nbig = big.iter().filter(|&&b| b).count();
+
+    let mut protos = String::from(PROTOS_PRELUDE);
+    for (f, &b) in funcs.iter().zip(&big) {
+        let vis = match &o.exports {
+            Exports::All => "RF_EXPORT",
+            Exports::Only(s) if s.contains(&f.entry_addr) => "RF_EXPORT",
+            _ => "RF_HIDDEN",
+        };
+        let opt = if b && o.big_fn_optnone { " RF_OPTNONE" } else { "" };
+        let _ = writeln!(protos, "{vis}{opt} void {}({} *r, GuestMem *m);", f.name, regs_ty(true));
+    }
+    protos.push_str("#endif\n");
+
+    let small: Vec<usize> = (0..funcs.len()).filter(|&i| !big[i]).collect();
+    let costs: Vec<f64> = small.iter().map(|&i| compile_cost(lines[i])).collect();
+    let bins = balance(&costs, o.shards.saturating_sub(nbig).max(1));
+
     let mut units = Vec::new();
-    let mut cur = String::from("/* Generated by recomp-lift. Do not edit. */\n#include \"protos.h\"\n\n");
-    let mut size = 0usize;
-    for f in funcs {
-        emit_function_arch(f, &lifted, true, &mut cur);
-        size += f.op_count() + 1;
-        if size >= per {
-            units.push(std::mem::replace(
-                &mut cur,
-                String::from("/* Generated by recomp-lift. Do not edit. */\n#include \"protos.h\"\n\n"),
-            ));
-            size = 0;
+    let mut info = Vec::new();
+    let mut make = |idx: &[usize], is_big: bool| {
+        let mut s = String::from(UNIT_PRELUDE);
+        let (mut l, mut c) = (0, 0.0);
+        for &i in idx {
+            s.push_str(&bodies[i]);
+            l += lines[i];
+            c += compile_cost(lines[i]);
+        }
+        units.push(s);
+        info.push(UnitInfo { lines: l, cost: c, funcs: idx.len(), big: is_big });
+    };
+    for i in (0..funcs.len()).filter(|&i| big[i]) {
+        make(&[i], true);
+    }
+    for bin in &bins {
+        let idx: Vec<usize> = bin.iter().map(|&k| small[k]).collect();
+        if !idx.is_empty() {
+            make(&idx, false);
         }
     }
-    if size > 0 {
-        units.push(cur);
+
+    let mut sorted: Vec<&Func> = funcs.iter().collect();
+    sorted.sort_by_key(|f| f.entry_addr);
+    let mut d = String::from(UNIT_PRELUDE);
+    d.push_str("typedef struct { uint64_t addr; RfFn fn; } RfDispEnt;\n");
+    d.push_str("RF_EXPORT const RfDispEnt rf_dispatch_table[] = {\n");
+    for f in &sorted {
+        let _ = writeln!(d, "    {{0x{:x}ull, {}}},", f.entry_addr, f.name);
     }
-    (protos, units)
+    if sorted.is_empty() {
+        d.push_str("    {0, 0},\n");
+    }
+    let _ = write!(
+        d,
+        "}};\nRF_EXPORT const uint64_t rf_dispatch_count = {};\n\
+         RF_EXPORT RfFn rf_lookup(uint64_t addr) {{\n\
+         \x20   uint64_t lo = 0, hi = rf_dispatch_count;\n\
+         \x20   while (lo < hi) {{\n\
+         \x20       uint64_t mid = lo + (hi - lo) / 2;\n\
+         \x20       if (rf_dispatch_table[mid].addr < addr) lo = mid + 1; else hi = mid;\n\
+         \x20   }}\n\
+         \x20   return lo < rf_dispatch_count && rf_dispatch_table[lo].addr == addr ? rf_dispatch_table[lo].fn : (RfFn)0;\n\
+         }}\n",
+        sorted.len()
+    );
+    Sharded { protos, dispatch: d, units, info }
+}
+
+/// Compatibility form: every function exported, no big-function handling beyond the defaults.
+/// Returns (`protos.h` text, one source text per non-empty unit). Each unit includes `protos.h`;
+/// `dispatch.c` is not part of the result (use [`emit_sharded_x64_opts`]).
+pub fn emit_sharded_x64(funcs: &[Func], n: usize) -> (String, Vec<String>) {
+    let s = emit_sharded_x64_opts(funcs, &ShardOpts { shards: n, exports: Exports::All, ..ShardOpts::default() });
+    (s.protos, s.units)
+}
+
+/// A `build.ninja` for a sharded output directory: precompiled `protos.h`, one compile per unit and
+/// `dispatch.c`, a response-file link into `out_dll`. Run `ninja` in the directory. `cc`, `cflags`
+/// and `ldflags` are ninja variables, overridable with `ninja -t` or by editing the file.
+pub fn ninja_build(units: usize, cc: &str, cflags: &str, out_dll: &str) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "# Generated by recomp-lift. `ninja` builds {out_dll}; protos.h is a precompiled header.");
+    let _ = writeln!(s, "cc = {cc}\ncflags = {cflags}\nldflags = -shared\n");
+    s.push_str("rule pch\n  command = $cc $cflags -x c-header $in -o $out\n  description = PCH $in\n\n");
+    s.push_str("rule cc\n  command = $cc $cflags -include-pch protos.pch -c $in -o $out\n  description = CC $in\n\n");
+    s.push_str("rule link\n  command = $cc $ldflags -o $out @$out.rsp\n  rspfile = $out.rsp\n  rspfile_content = $in\n  description = LINK $out\n\n");
+    s.push_str("build protos.pch: pch protos.h | recomp_rt.h\n");
+    let mut objs = Vec::new();
+    for i in 0..units {
+        let _ = writeln!(s, "build unit_{i:04}.o: cc unit_{i:04}.c | protos.pch");
+        objs.push(format!("unit_{i:04}.o"));
+    }
+    s.push_str("build dispatch.o: cc dispatch.c | protos.pch\n");
+    objs.push("dispatch.o".into());
+    let _ = writeln!(s, "build {out_dll}: link {}\ndefault {out_dll}", objs.join(" "));
+    s
 }
