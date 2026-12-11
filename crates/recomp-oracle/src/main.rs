@@ -26,6 +26,9 @@ enum Cmd {
         iters: u64,
         #[arg(long, default_value_t = 1)]
         seed: u64,
+        /// Reference: `unicorn` (emulator) or `native` (original code on the host CPU; Windows x86-64 only).
+        #[arg(long = "ref", value_enum, default_value_t = RefKind::Unicorn)]
+        reference: RefKind,
         /// Write the report as JSON to this file.
         #[arg(long, short = 'o')]
         out: Option<PathBuf>,
@@ -33,11 +36,51 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Diff the native reference against Unicorn on the same case and inputs (Windows x86-64).
+    CompareRefs {
+        case: PathBuf,
+        #[arg(long, default_value_t = 2000)]
+        iters: u64,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+    },
     /// Run built-in fixtures (correct candidates must pass, wrong ones must be caught).
     SelfTest {
         #[arg(long, default_value_t = 2000)]
         iters: u64,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum, PartialEq, Eq)]
+enum RefKind {
+    Unicorn,
+    Native,
+}
+
+fn native_reference(case: &Case) -> Result<Box<dyn recomp_oracle::Reference>> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        Ok(Box::new(recomp_oracle::NativeRef::new(case).map_err(anyhow::Error::msg)?))
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = case;
+        bail!("the native reference needs a Windows x86-64 host")
+    }
+}
+
+/// A reference used as the candidate (reference-vs-reference diff). A fault poisons rax and rdx.
+struct RefAsCandidate(Box<dyn recomp_oracle::Reference>);
+impl Candidate for RefAsCandidate {
+    fn run(&mut self, regs: &mut recomp_oracle::GuestRegs, mem: &mut recomp_oracle::GuestMem) {
+        if let Err(e) = self.0.run(regs, mem) {
+            eprintln!("second reference failed: {e}");
+            if let recomp_oracle::GuestRegs::X64(r) = regs {
+                r.rax = 0xFA17_FA17_FA17_FA17;
+                r.rdx = 0xFA17_FA17_FA17_FA17;
+            }
+        }
+    }
 }
 
 fn reference<'a>(case: &'a Case) -> Result<Box<dyn recomp_oracle::Reference + 'a>> {
@@ -107,10 +150,22 @@ fn self_test(iters: u64) -> Result<()> {
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::SelfTest { iters } => self_test(iters),
-        Cmd::Run { case, candidate, symbol, iters, seed, out, json } => {
+        Cmd::CompareRefs { case, iters, seed } => {
+            let case = Case::from_path(&case)?;
+            let mut cand = RefAsCandidate(native_reference(&case)?);
+            let mut o = Oracle::new(&case, reference(&case)?);
+            let r = run_diff(&mut o, &mut cand, iters, seed);
+            print_report(&r);
+            if r.first_failure.is_some() {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        Cmd::Run { case, candidate, symbol, iters, seed, reference: kind, out, json } => {
             let case = Case::from_path(&case)?;
             let mut cand = DllCandidate::load(&candidate, &symbol)?;
-            let mut o = Oracle::new(&case, reference(&case)?);
+            let rf = if kind == RefKind::Native { native_reference(&case)? } else { reference(&case)? };
+            let mut o = Oracle::new(&case, rf);
             let r = run_diff(&mut o, &mut cand, iters, seed);
             print_report(&r);
             let js = serde_json::to_string_pretty(&r)?;
