@@ -223,11 +223,44 @@ this hot list is a weak proxy. A real tier-up needs a sampling profile or entry 
 program.json -o <dir> --jobs 12 --cc <clang> --hooks <hooks.c>` takes 18.3 s wall (lift +
 Cranelift 12.7 s, C units + link 3.9 s). The export table is identical to the clang DLL's.
 
+## Round 4: Cranelift codegen against the real CPU (difftest)
+
+`recomp-difftest run ... --backend clift` builds the test DLL from `recomp-clift` objects in
+the shipped Native ABI (promotion, native SSE add/sub/mul/div, v2 ISA) with bounds-checked
+guest memory, and runs the same selection, inputs (16 per function), tiers and report as the
+C backend against Unicorn. All 44,831 testable functions of the whole-game program, same commit:
+
+| backend | clean | mismatch, tier 1 | mismatch, tier 2 only | crash | hang | unhandled | untestable |
+|---|---|---|---|---|---|---|---|
+| C (clang -O1) | 41,121 | 0 | 1,143 | 1 | 0 | 0 | 2,566 |
+| Cranelift, first run | 41,118 | 16 | 1,131 | 0 | 0 | 0 | 2,566 |
+| Cranelift, with `oracle_nan` | 41,122 | 0 | 1,143 | 0 | 0 | 0 | 2,566 |
+
+The tier-2 sets are identical (same 1,143 functions), so they come from the lifter's dead
+caller-saved writes, not from either backend.
+
+**The 16 first-run tier-1 failures were the oracle, not Cranelift.** Every one is an SSE
+scalar result where both operands are NaN (for example `subss` with a = `0xfffff8ff`,
+b = `0xffffffff`: the host CPU returns a, Unicorn returns b). Intel SDM vol. 1 table 4-7 says
+SSE returns the first operand; QEMU 5 (Unicorn) applies the x87 larger-significand rule. The C
+backend only passed because difftest builds it with `-DRF_X86_X87_NAN=1` to copy Unicorn. The
+native Cranelift lowering runs the host instruction, so it already has the hardware rule the
+shipped build wants. Fix: `Options::oracle_nan` (difftest only) sends the two-NaN case to the
+`rfc_fpop_*` helper, which the oracle build compiles with the Unicorn rule; every other input
+still runs the native instruction. After the fix all 16 are clean and the counts match C.
+
+**C-only crash:** one function (195 instructions) segfaults in the C build on input 0 and is
+clean under Cranelift (8 runs). Reported to the lifter owner.
+
+**jrcxz / loop probes** (`tests/probe.rs`, `-- --ignored --nocapture`): both are now Clean.
+The lifter models jrcxz/jecxz/loop/loope/loopne; the old "Unhandled" was a lifter gap that is
+gone, not a harness problem. The probes now assert Clean.
+
 ## Reproduce
 
 ```
-recomp-clift equiv --binary <amtrucks> --program program.json --sample 1000 --runs 8
-recomp-clift speed --binary <amtrucks> --program program.json --configs none-p,speed-p --every 50 --c-out <dir>
+recomp-clift equiv --binary <elf> --program program.json --sample 1000 --runs 8
+recomp-clift speed --binary <elf> --program program.json --configs none-p,speed-p --every 50 --c-out <dir>
 recomp-clift hot --c-out <dir>   # then clang -O1/-O2 hot.c driver.c
-recomp-clift build <amtrucks> --program program.json -o build-clift --jobs 12   # then build-clift/build.sh links lifted.dll
+recomp-clift build <elf> --program program.json -o build-clift --jobs 12   # then build-clift/build.sh links lifted.dll
 ```

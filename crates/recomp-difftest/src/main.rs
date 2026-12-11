@@ -58,6 +58,9 @@ enum Cmd {
         /// Reuse selection.json and the DLL already in --out.
         #[arg(long)]
         skip_build: bool,
+        /// Code generator under test: c (recomp-lift C + clang -O1) or clift (recomp-clift objects).
+        #[arg(long, default_value = "c")]
+        backend: String,
     },
     /// Rebuild report.md from results.jsonl.
     Report {
@@ -149,7 +152,7 @@ fn main() -> Result<()> {
             };
             worker_main(&o, stride, offset, start)
         }
-        Cmd::Run { binary, program, out, max, max_insns, max_level, min_per_mnemonic, inputs, seed, jobs, shards, fn_timeout, cc, skip_build } => {
+        Cmd::Run { binary, program, out, max, max_insns, max_level, min_per_mnemonic, inputs, seed, jobs, shards, fn_timeout, cc, skip_build, backend } => {
             let t0 = Instant::now();
             std::fs::create_dir_all(&out)?;
             let bdir = out.join("build");
@@ -169,7 +172,11 @@ fn main() -> Result<()> {
                 drop(prog);
                 let cc = cc.or_else(build::find_cc).context("no mingw clang found (use --cc)")?;
                 let _ = std::fs::remove_dir_all(&bdir);
-                let (_, stats) = build::lift_to_dir(&img, &sub, &bdir, shards)?;
+                let stats = match backend.as_str() {
+                    "c" => build::lift_to_dir(&img, &sub, &bdir, shards)?.1,
+                    "clift" => build::clift_to_dir(&img, &sub, &bdir, shards * 4, jobs)?,
+                    b => bail!("unknown --backend {b} (c, clift)"),
+                };
                 eprintln!("difftest: lifted: {stats} ({:.0} s)", t0.elapsed().as_secs_f64());
                 build::compile_dir(&bdir, &cc, jobs)?;
                 eprintln!("difftest: DLL built ({:.0} s)", t0.elapsed().as_secs_f64());
@@ -192,7 +199,7 @@ fn main() -> Result<()> {
             })?;
             f.flush()?;
             let line = format!(
-                "Binary `{}`, {} functions, {} inputs each, seed {seed}, {} workers; test phase {:.0} s, total {:.0} s.",
+                "Binary `{}`, backend {backend}, {} functions, {} inputs each, seed {seed}, {} workers; test phase {:.0} s, total {:.0} s.",
                 binary.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                 sel.tested.len(),
                 inputs,

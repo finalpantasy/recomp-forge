@@ -64,15 +64,7 @@ pub fn lift_to_dir(img: &Image, prog: &Program, dir: &Path, shards: usize) -> Re
     std::fs::create_dir_all(dir)?;
     let abi = x64::sysv_abi(false, false);
     let (funcs, stats) = lift_program(img, prog, &[], true, &abi)?;
-    // The test copy of rf_host is bounds-checked: an access outside the window lands in a dummy
-    // buffer and is counted, so a wild address costs one input instead of the worker process.
-    let header = c_backend::runtime_header_x64();
-    let plain = "static inline uint8_t *rf_host(GuestMem *m, uint64_t a) { return m->base + (a - m->guest_base); }";
-    if !header.contains(plain) {
-        bail!("recomp_rt.h changed: rf_host not found, update recomp-difftest/src/build.rs");
-    }
-    let checked = "extern RF_EXPORT uint64_t rf_oob_count;\nextern uint8_t rf_dummy[64];\nvoid rf_oob_abort(void);\nRF_EXPORT int rf_call(RfFn f, GuestRegsX64 *r, GuestMem *m);\nstatic inline uint8_t *rf_host(GuestMem *m, uint64_t a) { uint64_t o = a - m->guest_base; if (o > m->size - 64) { rf_oob_abort(); return rf_dummy; } return m->base + o; }";
-    std::fs::write(dir.join("recomp_rt.h"), header.replacen(plain, checked, 1))?;
+    write_checked_header(dir)?;
     let opts = c_backend::ShardOpts {
         shards,
         big_fn_lines: 5000,
@@ -129,6 +121,17 @@ pub fn compile_dir(dir: &Path, cc: &Path, jobs: usize) -> Result<PathBuf> {
     for s in &srcs {
         c.arg(s.with_extension("o"));
     }
+    // Cranelift objects (backend clift): link them too and export every symbol, since the
+    // harness looks functions up by name and Cranelift objects carry no dllexport.
+    let mut extra: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("clift_") && n.to_string_lossy().ends_with(".o")))
+        .collect();
+    extra.sort();
+    if !extra.is_empty() {
+        c.arg("-Wl,--export-all-symbols");
+        c.args(&extra);
+    }
     low_priority(&mut c);
     let o = c.output().context("linking")?;
     if !o.status.success() {
@@ -153,4 +156,43 @@ pub fn build_dll(img: &Image, prog: &Program, dir: &Path, cc: &Path, jobs: usize
     let (_, stats) = lift_to_dir(img, prog, dir, shards)?;
     let dll = compile_dir(dir, cc, jobs)?;
     Ok((dll, stats))
+}
+
+/// The test copy of `recomp_rt.h`: `rf_host` is bounds-checked (an access outside the window
+/// lands in a dummy buffer and is counted), so a wild address costs one input, not the worker.
+fn write_checked_header(dir: &Path) -> Result<()> {
+    let header = c_backend::runtime_header_x64();
+    let plain = "static inline uint8_t *rf_host(GuestMem *m, uint64_t a) { return m->base + (a - m->guest_base); }";
+    if !header.contains(plain) {
+        bail!("recomp_rt.h changed: rf_host not found, update recomp-difftest/src/build.rs");
+    }
+    let checked = "extern RF_EXPORT uint64_t rf_oob_count;\nextern uint8_t rf_dummy[64];\nvoid rf_oob_abort(void);\nRF_EXPORT int rf_call(RfFn f, GuestRegsX64 *r, GuestMem *m);\nstatic inline uint8_t *rf_host(GuestMem *m, uint64_t a) { uint64_t o = a - m->guest_base; if (o > m->size - 64) { rf_oob_abort(); return rf_dummy; } return m->base + o; }";
+    std::fs::write(dir.join("recomp_rt.h"), header.replacen(plain, checked, 1))?;
+    Ok(())
+}
+
+/// Cranelift backend: the same functions as [`lift_to_dir`], compiled by recomp-clift into
+/// `clift_NNNN.o` objects (the code `recomp-clift build` ships: x86-64-v2, opt speed, register
+/// promotion) with the same bounds check as the test `rf_host`. The C side (stubs, dispatch,
+/// helper wrappers) is written as `.c` for [`compile_dir`].
+pub fn clift_to_dir(img: &Image, prog: &Program, dir: &Path, shards: usize, jobs: usize) -> Result<String> {
+    std::fs::create_dir_all(dir)?;
+    let abi = x64::sysv_abi(false, false);
+    let (funcs, stats) = lift_program(img, prog, &[], true, &abi)?;
+    write_checked_header(dir)?;
+    let entries: Vec<u64> = funcs.iter().map(|f| f.entry_addr).collect();
+    let (protos, dispatch) = recomp_clift::aot::protos_and_dispatch(&entries);
+    std::fs::write(dir.join("protos.h"), protos)?;
+    std::fs::write(dir.join("dispatch.c"), dispatch)?;
+    std::fs::write(dir.join("stubs.c"), STUBS)?;
+    std::fs::write(dir.join("rfc_support.c"), recomp_clift::aot::SUPPORT_C)?;
+    let opts = recomp_clift::Options {
+        mode: recomp_clift::Mode::Native,
+        promote: true,
+        native_fp: true,
+        checked_mem: true,
+        oracle_nan: true,
+    };
+    recomp_clift::aot::compile_objects(&funcs, dir, "clift_", shards, jobs, opts, recomp_clift::Cpu::V2, "speed")?;
+    Ok(stats.summary())
 }

@@ -2,7 +2,7 @@
 //! deliberately broken lift is reported with an attributed instruction.
 
 use recomp_core::{Addr, Arch, Block, Edge, EdgeKind, Function, Image, Program};
-use recomp_difftest::build::{compile_dir, find_cc, lift_to_dir};
+use recomp_difftest::build::{clift_to_dir, compile_dir, find_cc, lift_to_dir};
 use recomp_difftest::harness::{Rig, TestOpts};
 use recomp_difftest::types::{Sel, Status};
 use std::path::PathBuf;
@@ -110,5 +110,24 @@ fn correct_lift_is_clean_and_broken_lift_is_caught() {
     // The untouched functions in the same DLL stay clean.
     for i in [0usize, 2, 3, 4, 5] {
         assert_eq!(rig.test(&sels[i], &opts).unwrap().status, Status::Clean, "function {i}");
+    }
+}
+
+#[test]
+fn clift_backend_is_clean_on_the_same_functions() {
+    let Some(cc) = find_cc() else {
+        eprintln!("NOTE: no mingw clang (set RECOMP_CLANG_DIR); skipping");
+        return;
+    };
+    let (img, prog, sels) = world();
+    let opts = TestOpts { inputs: 40, seed: 7, limit: 10_000 };
+    let dir = work_dir("clift");
+    clift_to_dir(&img, &prog, &dir, 2, 2).unwrap();
+    let dll = compile_dir(&dir, &cc, 2).unwrap();
+    let mut rig = Rig::new(&img, &dll).unwrap();
+    for (s, (name, _)) in sels.iter().zip(funcs()) {
+        let r = rig.test(s, &opts).unwrap();
+        assert_eq!(r.status, Status::Clean, "{name}: {:?}", r);
+        assert!(r.runs >= 30, "{name}: only {} runs", r.runs);
     }
 }
