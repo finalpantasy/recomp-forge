@@ -12,6 +12,8 @@ pub fn is_stub_name(n: &str) -> bool {
         || is_x11(n)
         || prefixed(n, "vk")
         || prefixed(n, "gl")
+        || matches!(n, "_ITM_registerTMCloneTable" | "_ITM_deregisterTMCloneTable" | "_ITM_addUserCommitAction" | "__gmon_start__")
+        || n.starts_with("ZSTD_trace_")
 }
 
 fn prefixed(n: &str, p: &str) -> bool {
