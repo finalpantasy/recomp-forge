@@ -97,12 +97,17 @@ fn main() -> Result<()> {
         }
         Cmd::Dir { path, json, sigs: sp } => {
             let rep = dir::scan(&path, &sigs(&sp)?)?;
-            eprintln!("{}: {} files, {} groups", rep.root, rep.files, rep.groups.len());
+            eprintln!("{}: {} files, {} bytes, {:.2}s, {:.0} MB/s", rep.root, rep.files, rep.bytes, rep.seconds, rep.mb_per_s);
+            eprintln!("entropy buckets (bytes): {:?}", rep.entropy_buckets);
+            for (e, s) in &rep.by_extension {
+                eprintln!("  ext .{:<10} {:>7} files {:>14} bytes", e, s.files, s.bytes);
+            }
             for g in &rep.groups {
-                eprintln!(
-                    "  {:<24} {:>6} files {:>12} bytes (min {} max {}) ext {:?} e.g. {}",
-                    g.key, g.count, g.total_bytes, g.min_bytes, g.max_bytes, g.extensions, g.examples.join(", ")
-                );
+                eprintln!("  {:<24} {:>6} files {:>14} bytes ext {:?}", g.key, g.count, g.total_bytes, g.extensions);
+            }
+            eprintln!("unrecognized, ranked by bytes:");
+            for g in &rep.unrecognized {
+                eprintln!("  {:<14} {:>6} files {:>14} bytes e.g. {}", g.key, g.count, g.total_bytes, g.examples.first().map(String::as_str).unwrap_or(""));
             }
             if json {
                 println!("{}", serde_json::to_string_pretty(&rep)?);
