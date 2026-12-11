@@ -53,7 +53,7 @@ and the exact commands in order. The full guide by goal and by format is in
 | Guest | Analysis (cfg, rtti, db, sigs) | Lift to C / machine code | Correctness checks | Runtime |
 |---|---|---|---|---|
 | x86-64 Linux ELF | Yes | Yes | Yes (Unicorn) | `recomp-boot-linux` on Windows |
-| x86-64 Windows PE | Yes | Through C (`recomp-lift`) | `recomp-oracle` per function | `recomp-boot-pe`: an open-source Win32 GDI game renders its window, menus and board |
+| x86-64 Windows PE | Yes | Through C or Cranelift (Win64 ABI) | `recomp-oracle` per function | `recomp-boot-pe`: an open-source Win32 GDI puzzle and an SDL2 C++ game render; SEH, C++ exceptions, TLS and setjmp work |
 | x86 (32-bit) PE / ELF | Function discovery (`recomp-cfg`), RTTI | Not yet | Not yet | Not yet |
 | Switch AArch64 NSO / NRO | Yes | Yes | Yes (Unicorn, end-to-end test) | HLE stubs only |
 | MIPS32, PPC32 (any Sleigh spec) | Not yet | IR through `recomp-pcode` | Reference p-code interpreter, 0 mismatches on 76k random instructions | Not yet |
@@ -238,7 +238,7 @@ What recomp-forge adds:
 | `recomp-rt-linux-gfx` | X11 to Win32 windows and input, GLX to WGL, `dlopen`ed GL and Vulkan forwarded to the Windows drivers |
 | `recomp-rt-linux-bridge` | FMOD and Steam API calls forwarded to the Windows DLLs in your own install; `steam-gen` builds method tables from Steamworks SDK headers you supply |
 | **Runtime (Windows guest on Windows)** | |
-| `recomp-boot-pe` | Loads a recompiled x86-64 PE at its own base, binds imports to the host DLLs, and routes callbacks (window procedures, threads, `qsort`) back into lifted code |
+| `recomp-boot-pe` | Loads a recompiled x86-64 PE at its own base, binds imports to the host DLLs, routes callbacks (window procedures, threads, `qsort`) back into lifted code, and unwinds SEH and C++ exceptions through lifted frames |
 | **Tooling** | |
 | `recomp-forge` | Front door: `doctor` identifies a binary and prints the plan and commands; `tools` lists every tool |
 | `recomp-mcp` | MCP server: functions, xrefs, strings, constants, disassembly, lifted C, RTTI and coverage for AI agents |
