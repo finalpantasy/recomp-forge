@@ -51,6 +51,12 @@ enum Cmd {
         #[arg(long, default_value_t = 1)]
         seed: u64,
     },
+    /// Time behavior signatures for one build.
+    BenchBehavior {
+        a: PathBuf,
+        #[arg(long, default_value_t = 24)]
+        n: usize,
+    },
     /// Summarize a map.
     Stats { map: PathBuf },
     /// Show the match record for an address of either side.
@@ -147,6 +153,10 @@ fn main() -> Result<()> {
                 );
             }
             println!("verify: consistent {} plausible {} doubtful {}", tally[0], tally[1], tally[2]);
+        }
+        Cmd::BenchBehavior { a, n } => {
+            let s = Side::load(&a, &SideOptions::default())?;
+            recomp_match::behavior::bench(&s, n, 0x5eed);
         }
         Cmd::Stats { map } => stats(&load(&map)?),
         Cmd::Explain { addr, map } => {

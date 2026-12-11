@@ -13,7 +13,7 @@ use crate::matcher::Matcher;
 use crate::side::{hash_of, Side};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use rayon::prelude::*;
-use recomp_oracle::case::{hex_encode, Abi, ArgSpecRaw, ArgVal, Arch, Case, CaseFile, CodeSpec, CompareSpec};
+use recomp_oracle::case::{hex_encode, Abi, ArgSpecRaw, ArgVal, Arch, Case, CaseFile, CodeSpec, CompareSpec, RegionSpec};
 use recomp_oracle::emu::UnicornRef;
 use recomp_oracle::{GuestMem, GuestRegs, Reference};
 use std::collections::HashMap;
@@ -78,9 +78,16 @@ impl Runner {
             arch: Arch::X86_64,
             abi,
             instruction_limit: Some(20_000),
-            timeout_ms: Some(200),
+            // No wall-clock timeout: Unicorn starts a timer thread per call (about 20 ms here); the
+            // instruction limit bounds the run.
+            timeout_ms: Some(0),
             code: CodeSpec { bytes: Some(hex_encode(&vec![0xccu8; 4096])), ..Default::default() },
-            regions: vec![],
+            regions: vec![
+                // Small data and stack regions: every run copies them in and out of Unicorn, and
+                // pure leaf functions touch little more than their return address.
+                RegionSpec { name: "data".into(), addr: 0x20_0000, size: 0x1000, perms: "rw".into(), fill: None },
+                RegionSpec { name: "stack".into(), addr: 0x21_0000, size: 0x2000, perms: "rw".into(), fill: None },
+            ],
             args: (0..4).map(|_| ArgSpecRaw::Int { min: Some(i64::MIN), max: Some(i64::MAX), value: None }).collect(),
             compare: CompareSpec::default(),
         };
@@ -133,19 +140,27 @@ impl Runner {
     }
 }
 
+thread_local! {
+    // One emulator per worker thread and ABI (Unicorn handles are not Send).
+    static RUNNERS: std::cell::RefCell<[Option<Runner>; 2]> = const { std::cell::RefCell::new([None, None]) };
+}
+
 fn sigs(side: &Side, cands: Vec<usize>, ins: &[Inp]) -> HashMap<u64, Vec<usize>> {
     let abi = if side.format == "pe" { Abi::Win64 } else { Abi::Sysv64 };
     let got: Vec<(usize, u64)> = cands
         .into_par_iter()
-        .map_init(
-            || Runner::new(abi),
-            |rn, i| {
-                let (s, e) = side.funcs[i].range?;
-                let code = side.image.read(recomp_core::Addr(s), (e - s) as usize)?;
-                rn.as_mut()?.signature(code, ins).map(|h| (i, h))
-            },
-        )
-        .filter_map(|x| x)
+        .filter_map(|i| {
+            let (s, e) = side.funcs[i].range?;
+            let code = side.image.read(recomp_core::Addr(s), (e - s) as usize)?;
+            RUNNERS.with(|c| {
+                let mut c = c.borrow_mut();
+                let slot = if abi == Abi::Win64 { 0 } else { 1 };
+                if c[slot].is_none() {
+                    c[slot] = Runner::new(abi);
+                }
+                c[slot].as_mut()?.signature(code, ins).map(|h| (i, h))
+            })
+        })
         .collect();
     let mut m: HashMap<u64, Vec<usize>> = HashMap::new();
     for (i, h) in got {
@@ -175,4 +190,38 @@ pub fn run(m: &mut Matcher) -> usize {
         }
     }
     n
+}
+
+/// Timing probe for one side: candidates, parallel time for all of them, and a serial sample
+/// split into code reload and runs.
+pub fn bench(side: &Side, n_inputs: usize, seed: u64) {
+    let ins = inputs(n_inputs, seed);
+    let cands: Vec<usize> =
+        (0..side.funcs.len()).filter(|&i| side.funcs[i].pure_leaf && side.funcs[i].size <= MAX_LEAF).collect();
+    let t = std::time::Instant::now();
+    let got = sigs(side, cands.clone(), &ins);
+    eprintln!("{} candidates, {} signatures, {:.2} s parallel", cands.len(), got.len(), t.elapsed().as_secs_f64());
+    let abi = if side.format == "pe" { Abi::Win64 } else { Abi::Sysv64 };
+    let mut rn = Runner::new(abi).unwrap();
+    let (mut t_reload, mut t_run, mut n) = (0.0, 0.0, 0);
+    let mut bytes = 0usize;
+    for &i in cands.iter().take(400) {
+        let Some((s, e)) = side.funcs[i].range else { continue };
+        let Some(code) = side.image.read(recomp_core::Addr(s), (e - s) as usize) else { continue };
+        bytes += code.len();
+        let t = std::time::Instant::now();
+        rn.uc.reload_code(code, rn.case.entry()).unwrap();
+        t_reload += t.elapsed().as_secs_f64();
+        let t = std::time::Instant::now();
+        let _ = rn.run_all(code, &ins);
+        t_run += t.elapsed().as_secs_f64();
+        n += 1;
+    }
+    eprintln!(
+        "serial sample of {n}: {:.0} us reload, {:.0} us per function for {} inputs (includes one reload), {} bytes avg",
+        t_reload / n as f64 * 1e6,
+        t_run / n as f64 * 1e6,
+        ins.len(),
+        bytes / n.max(1)
+    );
 }
