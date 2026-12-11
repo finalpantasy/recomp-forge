@@ -535,8 +535,16 @@ fn regs_ty(x64: bool) -> &'static str {
 
 /// x86-64 register file access: `gpr[n]`, `rip`, and the flag registers as rflags bits.
 fn x64_op_line(op: &Op) -> Option<String> {
-    use crate::x64::{flag_bit, RIP};
+    use crate::x64::{flag_bit, MXCSR, RIP, XMM0};
     Some(match *op {
+        Op::ReadReg { dst, reg } if (XMM0..XMM0 + 32).contains(&reg) => {
+            format!("uint64_t t{dst} = rf_xget(r, {});", reg - XMM0)
+        }
+        Op::WriteReg { reg, v } if (XMM0..XMM0 + 32).contains(&reg) => {
+            format!("rf_xset(r, {}, {});", reg - XMM0, val(v))
+        }
+        Op::ReadReg { dst, reg: MXCSR } => format!("uint64_t t{dst} = r->mxcsr;"),
+        Op::WriteReg { reg: MXCSR, v } => format!("r->mxcsr = {} & 0xffffffffull;", val(v)),
         Op::ReadReg { dst, reg } => match flag_bit(reg) {
             Some(b) => format!("uint64_t t{dst} = (r->rflags >> {b}) & 1;"),
             None if reg == RIP => format!("uint64_t t{dst} = r->rip;"),
@@ -558,13 +566,13 @@ fn x64_op_line(op: &Op) -> Option<String> {
 }
 
 /// `recomp_rt.h` for x86-64 output: the shared helpers plus `GuestRegsX64` (the oracle's
-/// layout: rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8..r15, rip, rflags; later fields are
-/// appended after rflags and do not move these).
+/// layout: rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8..r15, rip, rflags, xmm0-15 as 16 bytes each,
+/// mxcsr; later fields are appended and do not move these).
 pub fn runtime_header_x64() -> String {
     let h = RUNTIME_HEADER
         .replace(
             "typedef GuestRegsA64 GuestRegs;",
-            "typedef struct { uint64_t gpr[16]; uint64_t rip; uint64_t rflags; } GuestRegsX64;\ntypedef GuestRegsX64 GuestRegs;",
+            "typedef struct { uint64_t gpr[16]; uint64_t rip; uint64_t rflags; uint8_t xmm[16][16]; uint64_t mxcsr; } GuestRegsX64;\ntypedef GuestRegsX64 GuestRegs;\n/* xmm<n> is IR registers 2n (bits 63..0) and 2n+1 (bits 127..64). */\nstatic inline uint64_t rf_xget(const GuestRegsX64 *r, int i) { uint64_t x; __builtin_memcpy(&x, &r->xmm[i >> 1][(i & 1) * 8], 8); return x; }\nstatic inline void rf_xset(GuestRegsX64 *r, int i, uint64_t x) { __builtin_memcpy(&r->xmm[i >> 1][(i & 1) * 8], &x, 8); }",
         )
         .replace("void rf_dispatch(GuestRegsA64 *r", "void rf_dispatch(GuestRegsX64 *r")
         .replace("void rf_unhandled(GuestRegsA64 *r", "void rf_unhandled(GuestRegsX64 *r");

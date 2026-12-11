@@ -57,6 +57,38 @@ pub enum FpOp {
         bits: u8,
         signed: bool,
     },
+    // ---- x86 SSE semantics (Intel SDM vol. 1 4.8.3 and 11.5, vol. 2 per instruction), MXCSR
+    // = 0x1F80: round to nearest even, exceptions masked, no FTZ/DAZ. NaN operands: the first
+    // operand if it is a NaN, else the second, quieted; an invalid operation on non-NaN inputs
+    // gives the x86 default NaN (negative quiet NaN, 0xFFC00000 / 0xFFF8000000000000).
+    // `a` is the destination (first) operand, `b` the source.
+    XAdd,
+    XSub,
+    XMul,
+    XDiv,
+    /// SQRTSS/SQRTSD/SQRTPS/SQRTPD of `a`.
+    XSqrt,
+    /// MINSS & co: `a < b ? a : b` (so a NaN in either operand, or two zeros, give `b`).
+    XMin,
+    /// MAXSS & co: `a > b ? a : b`.
+    XMax,
+    /// COMISS/UCOMISS/COMISD/UCOMISD: ZF << 2 | PF << 1 | CF (unordered = 7).
+    XComi,
+    /// CMPSS/CMPPS predicate 0..=7 (EQ, LT, LE, UNORD, NEQ, NLT, NLE, ORD): all ones or 0.
+    XCmp(u8),
+    /// CVT(T)SS2SI/CVT(T)SD2SI/CVT(T)PS2DQ: `trunc` rounds toward zero, else to nearest
+    /// even; NaN or out of range gives the integer indefinite (0x80000000 / 1 << 63).
+    XToInt {
+        bits: u8,
+        trunc: bool,
+    },
+    /// Not floating point: 128-by-64 division for x86 DIV/IDIV r/m64 (`a` = rdx, `b` = rax,
+    /// `c` = divisor). `part` 0 = quotient, 1 = remainder, 2 = 1 when the instruction faults
+    /// (#DE: divisor 0 or quotient out of range). Type is always `D`.
+    Div128 {
+        signed: bool,
+        part: u8,
+    },
 }
 
 impl FpOp {
@@ -82,6 +114,17 @@ impl FpOp {
             FpOp::Cvt => 16,
             FpOp::ToInt { bits, signed } => 20 + signed as u32 + 2 * (bits == 64) as u32,
             FpOp::FromInt { bits, signed } => 24 + signed as u32 + 2 * (bits == 64) as u32,
+            FpOp::XAdd => 30,
+            FpOp::XSub => 31,
+            FpOp::XMul => 32,
+            FpOp::XDiv => 33,
+            FpOp::XSqrt => 34,
+            FpOp::XMin => 35,
+            FpOp::XMax => 36,
+            FpOp::XComi => 37,
+            FpOp::XCmp(p) => 40 + (p & 7) as u32,
+            FpOp::XToInt { bits, trunc } => 48 + trunc as u32 + 2 * (bits == 64) as u32,
+            FpOp::Div128 { signed, part } => 60 + signed as u32 + 2 * part as u32,
         }
     }
 }
@@ -292,6 +335,66 @@ macro_rules! fp_width {
                         rsqrt_scaled(frac52, exp, $bits == 32)
                     }
                 }
+                FpOp::XAdd | FpOp::XSub | FpOp::XMul | FpOp::XDiv | FpOp::XSqrt => {
+                    const XDNAN: $u = SIGN | $dnan;
+                    let unary = op == FpOp::XSqrt;
+                    if isnan(ua) {
+                        return (ua | $qbit) as u64;
+                    }
+                    if !unary && isnan(ub) {
+                        return (ub | $qbit) as u64;
+                    }
+                    let r = match op {
+                        FpOp::XAdd => fa + fb,
+                        FpOp::XSub => fa - fb,
+                        FpOp::XMul => fa * fb,
+                        FpOp::XDiv => fa / fb,
+                        _ => fa.sqrt(),
+                    };
+                    let u = r.to_bits();
+                    (if isnan(u) { XDNAN } else { u }) as u64
+                }
+                FpOp::XMin => (if fa < fb { ua } else { ub }) as u64,
+                FpOp::XMax => (if fa > fb { ua } else { ub }) as u64,
+                FpOp::XComi => {
+                    if isnan(ua) || isnan(ub) {
+                        7
+                    } else if fa < fb {
+                        1
+                    } else if fa == fb {
+                        4
+                    } else {
+                        0
+                    }
+                }
+                FpOp::XCmp(p) => {
+                    let un = isnan(ua) || isnan(ub);
+                    let r = match p & 3 {
+                        0 => fa == fb,
+                        1 => fa < fb,
+                        2 => fa <= fb,
+                        _ => un,
+                    };
+                    if r != (p & 4 != 0) {
+                        <$u>::MAX as u64
+                    } else {
+                        0
+                    }
+                }
+                FpOp::XToInt { bits, trunc } => {
+                    let x = fa as f64;
+                    let v = if trunc { x.trunc() } else { x.round_ties_even() };
+                    let lim = if bits == 64 { 9223372036854775808.0 } else { 2147483648.0 };
+                    let ind = if bits == 64 { 1u64 << 63 } else { 0x8000_0000 };
+                    if v.is_nan() || v >= lim || v < -lim {
+                        ind
+                    } else if bits == 64 {
+                        v as i64 as u64
+                    } else {
+                        v as i64 as u64 & 0xffff_ffff
+                    }
+                }
+                FpOp::Div128 { .. } => div128(op, a, b, c),
                 FpOp::AddPair => $name(FpOp::Add, a & 0xffff_ffff, a >> 32, 0),
                 FpOp::Cmp => {
                     if isnan(ua) || isnan(ub) {
@@ -338,6 +441,35 @@ fn rsqrt_step_round(x: f64, y: f64, is32: bool) -> f64 {
         (3.0 + x * y) / 2.0
     } else {
         x.mul_add(y, 3.0) * 0.5
+    }
+}
+
+/// x86 DIV/IDIV r/m64 on the 128-bit dividend `hi:lo` (see [`FpOp::Div128`]).
+fn div128(op: FpOp, hi: u64, lo: u64, d: u64) -> u64 {
+    let FpOp::Div128 { signed, part } = op else { return 0 };
+    if d == 0 {
+        return (part == 2) as u64;
+    }
+    let n = (hi as u128) << 64 | lo as u128;
+    if signed {
+        let (n, dv) = (n as i128, d as i64 as i128);
+        let Some(q) = n.checked_div(dv) else { return (part == 2) as u64 };
+        let fault = q < i64::MIN as i128 || q > i64::MAX as i128;
+        match part {
+            2 => fault as u64,
+            _ if fault => 0,
+            0 => q as u64,
+            _ => (n % dv) as u64,
+        }
+    } else {
+        let q = n / d as u128;
+        let fault = q >> 64 != 0;
+        match part {
+            2 => fault as u64,
+            _ if fault => 0,
+            0 => q as u64,
+            _ => (n % d as u128) as u64,
+        }
     }
 }
 
@@ -388,7 +520,10 @@ pub fn eval_fp(op: FpOp, ty: FTy, a: u64, b: u64, c: u64) -> u64 {
     match ty {
         FTy::S => {
             fp32(op, a, b, c)
-                & if matches!(op, FpOp::ToInt { bits: 64, .. } | FpOp::Cvt) {
+                & if matches!(
+                    op,
+                    FpOp::ToInt { bits: 64, .. } | FpOp::XToInt { bits: 64, .. } | FpOp::Cvt
+                ) {
                     u64::MAX
                 } else {
                     0xffff_ffff

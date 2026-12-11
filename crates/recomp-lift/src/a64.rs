@@ -1088,6 +1088,8 @@ pub struct LiftOut {
     /// (address, word) of every unhandled instruction.
     pub unhandled_words: Vec<(u64, u32)>,
     pub insns: usize,
+    /// Trap instructions (x86-64 `int3`) lifted as a terminating `Unhandled`; not in `unhandled`.
+    pub traps: usize,
 }
 
 /// Lift one function from its Program blocks. Block boundaries come from the Program;
@@ -1201,6 +1203,7 @@ pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
         unhandled,
         unhandled_words,
         insns,
+        traps: 0,
     }
 }
 

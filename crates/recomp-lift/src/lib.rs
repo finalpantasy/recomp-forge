@@ -28,6 +28,8 @@ pub struct Stats {
     pub skipped: usize,
     pub insns: usize,
     pub unhandled: usize,
+    /// `int3` traps (x86-64), not counted as unhandled.
+    pub traps: usize,
     /// Functions lifted with no unhandled instruction.
     pub clean_functions: usize,
     /// Address of every unhandled instruction.
@@ -53,7 +55,7 @@ impl Stats {
     pub fn summary(&self) -> String {
         let p = &self.passes;
         format!(
-            "functions {} (skipped {}), instructions {}, unhandled {}\n\
+            "functions {} (skipped {}), instructions {}, unhandled {}, int3 traps {}\n\
              blocks {} -> {} after merge ({} merged)\n\
              ops {} -> {}; constants folded {}, addresses folded {}\n\
              flag reads forwarded {}, flag ops removed {}, dead writes removed {}\n\
@@ -62,6 +64,7 @@ impl Stats {
             self.skipped,
             self.insns,
             self.unhandled,
+            self.traps,
             p.blocks_before,
             p.blocks_after,
             p.merged,
@@ -114,6 +117,7 @@ pub fn lift_program(
         stats.functions += 1;
         stats.insns += l.insns;
         stats.unhandled += l.unhandled;
+        stats.traps += l.traps;
         if optimize {
             let p = passes::optimize(&mut func, abi);
             stats.add(&p);

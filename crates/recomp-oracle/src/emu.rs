@@ -147,6 +147,7 @@ mod uc {
                     for i in 0..16 {
                         e(self.uc.reg_write_long(X::XMM0 as i32 + i as i32, &r.xmm[i]), "reg_write xmm")?;
                     }
+                    e(self.uc.reg_write(X::MXCSR, r.mxcsr & 0xffff_ffff), "reg_write mxcsr")?;
                 }
             }
             let r = self.uc.emu_start(self.entry, SENTINEL, self.timeout_us, self.limit as usize);
@@ -199,6 +200,7 @@ mod uc {
                         let q = e(self.uc.reg_read_long(X::XMM0 as i32 + i as i32), "reg_read xmm")?;
                         r.xmm[i].copy_from_slice(&q[..16]);
                     }
+                    r.mxcsr = e(self.uc.reg_read(X::MXCSR), "reg_read mxcsr")?;
                     r.rip = pc;
                 }
             }
