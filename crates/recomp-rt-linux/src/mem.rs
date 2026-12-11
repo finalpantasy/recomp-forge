@@ -14,6 +14,7 @@ extern "system" {
 const MEM_COMMIT: u32 = 0x1000;
 const MEM_RESERVE: u32 = 0x2000;
 const MEM_RELEASE: u32 = 0x8000;
+const MEM_DECOMMIT: u32 = 0x4000;
 const PAGE_READWRITE: u32 = 4;
 
 pub const PAGE: u64 = 4096;
@@ -197,6 +198,55 @@ impl GuestMem {
         }
         a.next = end;
         Some(start)
+    }
+
+    /// Large anonymous mappings are reserved only; their pages are committed when first touched
+    /// (`commit_fault`, called from the host's access-violation handler).
+    pub const LAZY_MIN: u64 = 16 << 20;
+
+    /// Take `len` bytes (aligned) from the arena without committing them. Pages below the commit
+    /// watermark are no longer all committed after this; `commit_fault` fills them in on first touch.
+    pub fn arena_reserve(&self, len: u64, align: u64) -> Option<u64> {
+        let mut a = self.arena.lock().unwrap();
+        let start = align_up(a.next, align.max(PAGE));
+        let end = start.checked_add(len.max(1))?;
+        if end > a.end {
+            return None;
+        }
+        // later small allocations commit from here up
+        a.committed = a.committed.max(align_up(end, PAGE));
+        a.next = end;
+        Some(start)
+    }
+
+    /// Commit the 1 MiB chunk holding host address `host` when it lies in the guest reservation.
+    /// Returns false for addresses outside it or when the commit fails.
+    pub fn commit_fault(&self, host: u64) -> bool {
+        let base = self.host_base as u64;
+        if host < base || host >= base + self.size {
+            return false;
+        }
+        // only handed-out arena space (a stray pointer past the bump pointer still faults)
+        if let Ok(a) = self.arena.try_lock() {
+            let g = self.guest_base + (host - base);
+            if g < self.arena_start || g >= a.next {
+                return false;
+            }
+        }
+        let off = (host - base) & !((1u64 << 20) - 1);
+        let len = (1u64 << 20).min(self.size - off);
+        self.commit(self.guest_base + off, len).is_ok()
+    }
+
+    /// Release the pages of `[addr, addr+len)` (page-aligned); they read as zero when touched again.
+    #[cfg(windows)]
+    pub fn decommit(&self, addr: u64, len: u64) -> bool {
+        let Some(p) = self.ptr(addr, len) else { return false };
+        unsafe { VirtualFree(p as *mut c_void, len as usize, MEM_DECOMMIT) != 0 }
+    }
+    #[cfg(not(windows))]
+    pub fn decommit(&self, _addr: u64, _len: u64) -> bool {
+        false
     }
 }
 

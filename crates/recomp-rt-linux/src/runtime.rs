@@ -274,11 +274,15 @@ impl Runtime {
     }
 
     /// Host-initiated call: pushes the sentinel return address, invokes, pops it.
+    /// The caller's rsp is restored, not adjusted: a lifted callee's `ret` already pops the sentinel
+    /// while a host import does not, and a `+= 8` after a popping callee walked rsp up 8 bytes per call
+    /// (qsort with many comparisons then wrote sentinels over its caller's frame).
     pub fn call(self: &Arc<Self>, regs: &mut Regs, target: u64) -> u64 {
-        regs.gpr[RSP] -= 8;
+        let sp = regs.gpr[RSP];
+        regs.gpr[RSP] = sp - 8;
         self.mem.write_u64(regs.gpr[RSP], RETURN_SENTINEL);
         self.invoke(regs, target);
-        regs.gpr[RSP] += 8;
+        regs.gpr[RSP] = sp;
         regs.gpr[RAX]
     }
 
