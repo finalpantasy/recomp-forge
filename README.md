@@ -41,29 +41,39 @@ and the exact commands in order. The full guide by goal and by format is in
 | Build the whole game fast | `recomp-clift build` (Cranelift, seconds) or `recomp-build` (cached clang) | x86-64 |
 | Check the translation against the real CPU | `recomp-difftest`, `recomp-oracle`, `recomp-trace` | x86-64, AArch64 |
 | Run a recompiled Linux game on Windows | `recomp-boot-linux` with `recomp-rt-linux`, `-gfx`, `-bridge` | x86-64 ELF |
+| Run a recompiled Windows game | `recomp-boot-pe` (imports bind to the host's own DLLs) | x86-64 PE |
+| Lift a console CPU Ghidra knows | `recomp-pcode` (Sleigh p-code into the shared IR) | MIPS, PowerPC tested |
+| Find where the recompiled run first differs from the original | `recomp-shadow` (logs every library call of the original under WSL2) | x86-64 Linux ELF |
 | Find why a recompiled build crashed or hung | `recomp-triage` | Boot logs from any runtime |
 | Unpack Switch containers | `recomp-nx` (your own keys) | NSO, NRO, NSP, XCI |
-| Generate HLE stubs for imports or OS services | `recomp-hle` | PE imports, Switch `nn::` symbols |
+| Generate HLE stubs for imports or OS services, and lint them | `recomp-hle` (stubs; `lint` checks argument counts and widths against 7,945 Box64 signatures) | PE imports, Linux imports, Switch `nn::` symbols |
 
 ## Platform support
 
 | Guest | Analysis (cfg, rtti, db, sigs) | Lift to C / machine code | Correctness checks | Runtime |
 |---|---|---|---|---|
 | x86-64 Linux ELF | Yes | Yes | Yes (Unicorn) | `recomp-boot-linux` on Windows |
-| x86-64 Windows PE | Yes | Yes | `recomp-oracle` per function | In progress |
+| x86-64 Windows PE | Yes | Through C (`recomp-lift`) | `recomp-oracle` per function | `recomp-boot-pe`: an open-source Win32 GDI game renders its window, menus and board |
 | x86 (32-bit) PE / ELF | Function discovery (`recomp-cfg`), RTTI | Not yet | Not yet | Not yet |
 | Switch AArch64 NSO / NRO | Yes | Yes | Yes (Unicorn, end-to-end test) | HLE stubs only |
+| MIPS32, PPC32 (any Sleigh spec) | Not yet | IR through `recomp-pcode` | Reference p-code interpreter, 0 mismatches on 76k random instructions | Not yet |
 
 ## Case study: a 160,000-function PC game
 
+<p align="center">
+  <img src="docs/img/ats-first-frame.png" alt="American Truck Simulator 1.62 main menu, rendered by the recompiled Linux build running on Windows" width="800">
+  <br>
+  <sub>The main menu of American Truck Simulator 1.62, drawn by its recompiled Linux build on Windows over OpenGL. Game art and logo &copy; SCS Software.</sub>
+</p>
+
 | | American Truck Simulator 1.62 (Linux x86-64 build, on Windows) |
 |---|---|
-| Functions found / lifted | 163,398 found, 161,750 lifted to C (8.96 M instructions) |
+| Functions found / lifted | 157,971 functions, boundaries checked against the binary's `.eh_frame` unwind ranges (precision 0.981, recall 1.0), 8.96 M instructions |
 | Instructions the lifter cannot translate yet | 56 sites in 54 functions |
 | Build output | 1.5 GB of C in about 1,000 units, one 186 MB DLL, 0 compile errors |
 | Full rebuild time | 18 s wall with the Cranelift backend (`recomp-clift build`, 181 MB DLL); 99 s with cached parallel clang -O1 (`recomp-build`) |
-| Runs | Boots through its own startup and writes its own `game.log.txt` |
-| Window / first frame | Not yet: display detection works and the X11 window path is reached; the current stop is a crash under diagnosis |
+| Runs | Boots, loads every archive and DLC, opens its window and renders the main menu over OpenGL; ran 400 s without a crash |
+| Not working yet | The Vulkan device (stops at `vkQueueSubmit`); driving has not been tried |
 
 This is real output from the recompiled binary, written by the game's own logger (trimmed;
 archive hashes and device ids cut):
@@ -86,8 +96,9 @@ archive hashes and device ids cut):
 The game ran its CPU topology probe, memory pools, worker threads, Steam init, validation of
 every `.scs` archive, its config and FMOD driver listing, all as recompiled code.
 
-Since this log was taken, RandR and Xinerama answer from the real Windows monitor list, so the OpenGL error above is gone and the game reaches its window setup. Next: the first frame
-on the game's GL or Vulkan device. A screenshot goes here when that frame exists.
+That log is from an early run. Since then RandR and Xinerama answer from the real Windows monitor
+list, so the OpenGL error is gone, and the game goes on to its loading screen and the main menu
+shown above.
 
 ## Quick start
 
@@ -179,7 +190,7 @@ callers, and triage a boot stop with `recomp-triage`.
 
 | Tool | Approach | Output runs as a native program | Guest | Whole-game scale |
 |---|---|---|---|---|
-| **recomp-forge** | Static recompilation plus an OS-level runtime | Yes | x86-64, x86, AArch64 | 161,750 functions in one build |
+| **recomp-forge** | Static recompilation plus an OS-level runtime | Yes | x86-64, x86, AArch64; MIPS and PowerPC through p-code | 157,971 functions in one build |
 | N64Recomp | Static recompilation, N64 runtime (N64ModernRuntime, RT64) | Yes | N64 MIPS | Thousands of functions per game |
 | XenonRecomp | Static recompilation to C++, per-game runtime | Yes | Xbox 360 PowerPC | Tens of thousands |
 | Ghidra, IDA, Binary Ninja | Decompilers for reading code | No | Many | Per function, for analysis |
@@ -212,28 +223,32 @@ What recomp-forge adds:
 | `recomp-tables` | Name / offset / type registration tables mined into struct layouts |
 | `recomp-db` | Cross-reference database (calls, data refs, strings, constants, vtables, imports) with a query CLI |
 | `recomp-names` | Names functions in a stripped binary from RTTI vtables, constructors and destructors, log and assert strings and import wrappers, each with a confidence and the evidence; JSON, CSV for Ghidra, or a symbol map |
-| `recomp-sigs` | Library signatures: name functions from SDK / CRT libraries you have |
+| `recomp-sigs` | Library signatures: name functions from SDK / CRT libraries you have, FID-style, and read Ghidra `.fidb` databases (100% precision on a stripped MinGW test exe) |
 | `recomp-match` | Matches functions between two builds and carries names across |
 | `recomp-sniff` | Data-file sniffer: magic, entropy, pointer tables, repeated structs |
 | `recomp-export` | Ghidra (Java script) and REA exporters into `program.json` |
 | `recomp-nx` | NSO / NRO / NSP / XCI to ELF. NCA needs **your own** keys file; no keys ship here |
 | **Translation** | |
 | `recomp-lift` | CFG to IR to C or Rust: x86-64 integer, x87, SSE, SHA, AES; AArch64 integer and FP |
-| `recomp-hle` | HLE stub generator from a PE import table or Switch `nn::` symbols |
+| `recomp-pcode` | Ghidra Sleigh p-code frontend: lifts MIPS, PowerPC and other Sleigh-described CPUs into the shared IR |
+| `recomp-hle` | HLE stub generator from a PE import table or Switch `nn::` symbols; `sigdb` and `lint` check a runtime's argument handling against Box64's signature data |
 | **Runtime (Linux guest on Windows)** | |
 | `recomp-boot-linux` | Loader: maps the ELF's data, applies relocations, binds imports, sets up stack and environment, runs `main` |
 | `recomp-rt-linux` | Guest memory, TLS, threads, libc, pthreads, stdio, files through a path map, syscalls, setjmp / longjmp, signals |
 | `recomp-rt-linux-gfx` | X11 to Win32 windows and input, GLX to WGL, `dlopen`ed GL and Vulkan forwarded to the Windows drivers |
 | `recomp-rt-linux-bridge` | FMOD and Steam API calls forwarded to the Windows DLLs in your own install; `steam-gen` builds method tables from Steamworks SDK headers you supply |
+| **Runtime (Windows guest on Windows)** | |
+| `recomp-boot-pe` | Loads a recompiled x86-64 PE at its own base, binds imports to the host DLLs, and routes callbacks (window procedures, threads, `qsort`) back into lifted code |
 | **Tooling** | |
 | `recomp-forge` | Front door: `doctor` identifies a binary and prints the plan and commands; `tools` lists every tool |
 | `recomp-mcp` | MCP server: functions, xrefs, strings, constants, disassembly, lifted C, RTTI and coverage for AI agents |
 | `recomp-triage` | Reads a boot log, link map and CFG and names the guest function and instruction behind a crash or hang |
-| `recomp-clift` | Cranelift backend: compiles the lifter IR straight to COFF objects, no C. Builds the whole ATS DLL in 18 s for an x86-64-v2 baseline CPU; it boots through the same startup as the clang build |
+| `recomp-clift` | Cranelift backend: compiles the lifter IR straight to COFF objects, no C. Builds the whole ATS DLL in 18 s for an x86-64-v2 baseline CPU; this is the build that renders the main menu, and it matches the C backend on 44,831 functions under `recomp-difftest` |
 | **Verification** | |
 | `recomp-difftest` | Runs thousands of lifted functions against the original machine code in Unicorn and ranks every mismatch |
 | `recomp-oracle` | Diffs one guest function against its recompiled version on random inputs |
 | `recomp-trace` | Finds the first divergence between a recompiled run and an emulator run |
+| `recomp-shadow` | Logs every library call of the original Linux binary under WSL2 (LD_AUDIT) and diffs it against the recompiled run |
 | `recomp-e2e` | End-to-end Switch pipeline test: generated AArch64 corpus to host DLL, checked against Unicorn |
 
 Each crate is a library with a CLI of the same name. Use them from Rust as path or git
