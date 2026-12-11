@@ -13,6 +13,8 @@ pub enum Abi {
     Win64,
     X86,
     Aarch64,
+    /// System V x86-64 (Linux ELF).
+    SysV64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -153,6 +155,15 @@ pub fn split_demangled(d: &str) -> (String, String) {
 }
 
 pub fn parse_nx(data: &[u8]) -> Result<ImportSet> {
+    parse_elf_imports(data, false)
+}
+
+/// Undefined dynamic symbols of an x86-64 Linux ELF, as System V imports.
+pub fn parse_elf64(data: &[u8]) -> Result<ImportSet> {
+    parse_elf_imports(data, true)
+}
+
+fn parse_elf_imports(data: &[u8], sysv: bool) -> Result<ImportSet> {
     let file = object::File::parse(data).context("not an ELF")?;
     if file.format() != object::BinaryFormat::Elf {
         bail!("expected ELF");
@@ -199,7 +210,7 @@ pub fn parse_nx(data: &[u8]) -> Result<ImportSet> {
         });
     }
     imports.sort_by(|a, b| (&a.module, &a.name).cmp(&(&b.module, &b.name)));
-    Ok(ImportSet { abi: Abi::Aarch64, imports })
+    Ok(ImportSet { abi: if sysv { Abi::SysV64 } else { Abi::Aarch64 }, imports })
 }
 
 /// Drop a leading return type ("void nn::hid::F<int>") from a demangled head; keeps `operator new`.

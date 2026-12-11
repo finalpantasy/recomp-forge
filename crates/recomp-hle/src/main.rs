@@ -16,6 +16,8 @@ enum Cmd {
     Pe(Common),
     /// AArch64 ELF (converted NSO) undefined symbols
     Nx(Common),
+    /// x86-64 Linux ELF undefined dynamic symbols (System V ABI)
+    Elf(Common),
     /// Switch IPC service catalog
     Ipc {
         catalog: PathBuf,
@@ -42,8 +44,9 @@ struct Common {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
-        Cmd::Pe(c) => run_imports(c, false),
-        Cmd::Nx(c) => run_imports(c, true),
+        Cmd::Pe(c) => run_imports(c, 0),
+        Cmd::Nx(c) => run_imports(c, 1),
+        Cmd::Elf(c) => run_imports(c, 2),
         Cmd::Ipc { catalog, out, list } => {
             let cat = ipc::Catalog::parse(&std::fs::read_to_string(&catalog)?)?;
             if list {
@@ -59,9 +62,9 @@ fn main() -> Result<()> {
     }
 }
 
-fn run_imports(c: Common, nx: bool) -> Result<()> {
+fn run_imports(c: Common, kind: u8) -> Result<()> {
     let data = std::fs::read(&c.input).with_context(|| c.input.display().to_string())?;
-    let set = if nx { imports::parse_nx(&data)? } else { imports::parse_pe(&data)? };
+    let set = match kind { 1 => imports::parse_nx(&data)?, 2 => imports::parse_elf64(&data)?, _ => imports::parse_pe(&data)? };
     if c.list {
         println!("{}", serde_json::to_string_pretty(&set)?);
         return Ok(());

@@ -91,6 +91,22 @@ pub fn arg_exprs(abi: Abi, tys: &[Ty]) -> Vec<String> {
                 }
             }
         }
+        Abi::SysV64 => {
+            const REGS: [&str; 6] = ["RDI", "RSI", "RDX", "RCX", "R8", "R9"];
+            let (mut ni, mut nf, mut ns) = (0usize, 0usize, 0usize);
+            for t in tys {
+                if t.is_float() && nf < 8 {
+                    v.push(format!("cpu.fpr({nf})"));
+                    nf += 1;
+                } else if !t.is_float() && ni < 6 {
+                    v.push(format!("cpu.gpr(x64::{})", REGS[ni]));
+                    ni += 1;
+                } else {
+                    v.push(format!("stack_u64(&*cpu, &*mem, x64::RSP, {})", 8 + 8 * ns));
+                    ns += 1;
+                }
+            }
+        }
         Abi::Aarch64 => {
             let (mut ni, mut nf, mut ns) = (0usize, 0usize, 0u32);
             for t in tys {
@@ -186,7 +202,7 @@ fn emit_stub(out: &mut String, abi: Abi, imp: &Import, sig: Option<&Sig>, s: &St
         }
         _ => {
             let reg = match abi {
-                Abi::Win64 => "x64::RAX",
+                Abi::Win64 | Abi::SysV64 => "x64::RAX",
                 Abi::X86 => "x86::EAX",
                 Abi::Aarch64 => "a64::X0",
             };
@@ -194,7 +210,7 @@ fn emit_stub(out: &mut String, abi: Abi, imp: &Import, sig: Option<&Sig>, s: &St
         }
     }
     match abi {
-        Abi::Win64 => {
+        Abi::Win64 | Abi::SysV64 => {
             let _ = writeln!(out, "    ret_x64(cpu, mem);");
         }
         Abi::X86 => {
