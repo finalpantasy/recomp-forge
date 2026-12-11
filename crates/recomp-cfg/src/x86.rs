@@ -340,3 +340,23 @@ pub(crate) fn code_ref(i: &Instruction, bits: u32) -> Option<u64> {
         _ => None,
     }
 }
+
+/// Table address of an absolute pointer-table jump (`jmp [T+idx*ps]`, or `mov r,[T+idx*ps]`
+/// then `jmp r`) whose case count could not be bounded from the code.
+pub(crate) fn table_base(img: &Image, h: Hist, jmp: &Instruction) -> Option<u64> {
+    let ps = img.arch.pointer_size() as u64;
+    let bits = img.arch.bitness();
+    let abs = |i: &Instruction| {
+        (i.memory_base() == Register::None && i.memory_index() != Register::None && i.memory_index_scale() as u64 == ps)
+            .then(|| mask(i.memory_displacement64(), bits))
+    };
+    match jmp.op0_kind() {
+        OpKind::Memory => abs(jmp),
+        OpKind::Register => {
+            let mut f = InstructionInfoFactory::new();
+            let (_, w) = find_writer(&mut f, h, jmp.ip(), jmp.op0_register().full_register())?;
+            (w.mnemonic() == Mnemonic::Mov && w.op1_kind() == OpKind::Memory).then(|| abs(&w)).flatten()
+        }
+        _ => None,
+    }
+}

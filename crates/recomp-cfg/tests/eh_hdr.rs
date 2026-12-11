@@ -16,7 +16,7 @@ fn image(with_eh_frame: bool) -> Image {
     hdr.extend_from_slice(&0x100i32.to_le_bytes()); // eh_frame_ptr (not used for seeds)
     hdr.extend_from_slice(&3u32.to_le_bytes());
     for f in [0x1010u64, 0x1020, 0x1030] {
-        hdr.extend_from_slice(&((f - hdr_va) as i32).to_le_bytes());
+        hdr.extend_from_slice(&((f as i64 - hdr_va as i64) as i32).to_le_bytes());
         hdr.extend_from_slice(&0x100i32.to_le_bytes()); // FDE address (not used)
     }
     let sec = |name: &str, va: u64, perms: Perms, data: Vec<u8>| Section {

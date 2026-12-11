@@ -159,3 +159,76 @@ impl fmt::Display for Score {
         write!(f, "blocks per function  {:.2} (max {})", self.blocks_per_fn, self.max_blocks)
     }
 }
+
+/// Function boundaries against the `.eh_frame` FDE ranges (exact for compiler output).
+#[derive(Debug, Default)]
+pub struct FdeScore {
+    pub fdes: usize,
+    pub functions: usize,
+    /// Function entries that are an FDE start.
+    pub at_start: usize,
+    /// Function entries strictly inside an FDE range (split functions or alternate entries).
+    pub interior: usize,
+    /// Function entries outside every FDE (PLT stubs, startup code without unwind info).
+    pub outside: usize,
+    /// Tail-call edges whose target lies inside the caller's own FDE range: a local branch
+    /// lowered as a call into the middle of the same function.
+    pub local_tails: usize,
+    pub precision: f64,
+    pub recall: f64,
+    /// `at_start / (at_start + interior)`: precision over the code FDEs describe.
+    pub fde_precision: f64,
+    pub interior_list: Vec<u64>,
+}
+
+/// Score function starts in `p` against FDE ranges `[start, end)`.
+pub fn fde_score(p: &Program, fdes: &[(u64, u64)]) -> FdeScore {
+    let mut iv: Vec<(u64, u64)> = fdes.iter().copied().filter(|r| r.1 > r.0).collect();
+    iv.sort_unstable();
+    iv.dedup();
+    let holder = |a: u64| {
+        let i = iv.partition_point(|x| x.0 <= a);
+        iv[..i].last().copied().filter(|x| a < x.1)
+    };
+    let mut s = FdeScore { fdes: iv.len(), functions: p.functions.len(), ..Default::default() };
+    for f in &p.functions {
+        let a = f.entry.0;
+        let h = holder(a);
+        match h {
+            Some(r) if r.0 == a => s.at_start += 1,
+            Some(_) => {
+                s.interior += 1;
+                s.interior_list.push(a);
+            }
+            None => s.outside += 1,
+        }
+        if let Some((rs, re)) = h {
+            s.local_tails += f
+                .blocks
+                .iter()
+                .flat_map(|b| &b.edges)
+                .filter(|e| e.kind == recomp_core::EdgeKind::TailCall)
+                .filter_map(|e| e.target)
+                .filter(|t| t.0 > rs && t.0 < re)
+                .count();
+        }
+    }
+    s.precision = if s.functions == 0 { 0.0 } else { s.at_start as f64 / s.functions as f64 };
+    s.recall = if s.fdes == 0 { 0.0 } else { s.at_start as f64 / s.fdes as f64 };
+    let inside = s.at_start + s.interior;
+    s.fde_precision = if inside == 0 { 0.0 } else { s.at_start as f64 / inside as f64 };
+    s
+}
+
+impl fmt::Display for FdeScore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "FDE ranges           {}", self.fdes)?;
+        writeln!(f, "functions            {}", self.functions)?;
+        writeln!(f, "  at an FDE start    {}", self.at_start)?;
+        writeln!(f, "  inside an FDE      {}", self.interior)?;
+        writeln!(f, "  outside all FDEs   {}", self.outside)?;
+        writeln!(f, "precision            {:.4} (all starts), {:.4} (starts in FDE code)", self.precision, self.fde_precision)?;
+        writeln!(f, "recall               {:.4} ({}/{})", self.recall, self.at_start, self.fdes)?;
+        write!(f, "local tail calls     {} (tail-call edges into the caller's own FDE range)", self.local_tails)
+    }
+}
