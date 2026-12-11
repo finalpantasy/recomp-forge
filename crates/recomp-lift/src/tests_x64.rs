@@ -455,3 +455,295 @@ fn x87_m80_round_trips_and_has_the_extended_layout() {
         assert_eq!(o2.mem.read(0xb000, 8), v.to_bits(), "round trip {v}");
     }
 }
+
+// ---- Later additions (x64_ext.rs): SHA, AES-NI, PCLMULQDQ, SSE4 and BMI ops, string ops, ENTER, LOOP.
+// SSE-class ops are compared with the host CPU's instruction when it has the feature.
+
+fn rng(seed: &mut u64) -> u64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed
+}
+
+fn vecs(n: usize) -> Vec<((u64, u64), (u64, u64), (u64, u64))> {
+    let mut s = 0x9e37_79b9_7f4a_7c15u64;
+    (0..n)
+        .map(|_| {
+            let mut r = || (rng(&mut s), rng(&mut s));
+            (r(), r(), r())
+        })
+        .collect()
+}
+
+#[cfg(target_arch = "x86_64")]
+mod host2 {
+    use std::arch::x86_64::*;
+    type B = [u8; 16];
+    unsafe fn t(b: B) -> __m128i {
+        std::mem::transmute(b)
+    }
+    unsafe fn u(r: __m128i) -> B {
+        std::mem::transmute(r)
+    }
+    #[target_feature(enable = "sha,sse2,ssse3,sse4.1")]
+    pub unsafe fn sha(op: &str, a: B, b: B, k: B) -> B {
+        let (x, y, kk) = (t(a), t(b), t(k));
+        u(match op {
+            "sha256rnds2" => _mm_sha256rnds2_epu32(x, y, kk),
+            "sha256msg1" => _mm_sha256msg1_epu32(x, y),
+            "sha256msg2" => _mm_sha256msg2_epu32(x, y),
+            "sha1nexte" => _mm_sha1nexte_epu32(x, y),
+            "sha1msg1" => _mm_sha1msg1_epu32(x, y),
+            "sha1msg2" => _mm_sha1msg2_epu32(x, y),
+            "sha1rnds4_0" => _mm_sha1rnds4_epu32::<0>(x, y),
+            "sha1rnds4_1" => _mm_sha1rnds4_epu32::<1>(x, y),
+            "sha1rnds4_2" => _mm_sha1rnds4_epu32::<2>(x, y),
+            "sha1rnds4_3" => _mm_sha1rnds4_epu32::<3>(x, y),
+            _ => unreachable!(),
+        })
+    }
+    #[target_feature(enable = "aes,sse2")]
+    pub unsafe fn aes(op: &str, a: B, b: B) -> B {
+        let (x, y) = (t(a), t(b));
+        u(match op {
+            "aesenc" => _mm_aesenc_si128(x, y),
+            "aesenclast" => _mm_aesenclast_si128(x, y),
+            "aesdec" => _mm_aesdec_si128(x, y),
+            "aesdeclast" => _mm_aesdeclast_si128(x, y),
+            "aesimc" => _mm_aesimc_si128(y),
+            "aeskeygenassist1" => _mm_aeskeygenassist_si128::<0x01>(y),
+            "aeskeygenassist36" => _mm_aeskeygenassist_si128::<0x36>(y),
+            "pclmul00" => _mm_clmulepi64_si128::<0x00>(x, y),
+            "pclmul01" => _mm_clmulepi64_si128::<0x01>(x, y),
+            "pclmul10" => _mm_clmulepi64_si128::<0x10>(x, y),
+            "pclmul11" => _mm_clmulepi64_si128::<0x11>(x, y),
+            _ => unreachable!(),
+        })
+    }
+    #[target_feature(enable = "sse2,sse3,sse4.1")]
+    pub unsafe fn sse4(op: &str, a: B, b: B) -> B {
+        let (x, y) = (t(a), t(b));
+        u(match op {
+            "psubusb" => _mm_subs_epu8(x, y),
+            "psubusw" => _mm_subs_epu16(x, y),
+            "pblendw" => _mm_blend_epi16::<0xa6>(x, y),
+            "pinsrd" => _mm_insert_epi32::<2>(x, 0x1357_9bdfu32 as i32),
+            "pinsrq" => _mm_insert_epi64::<1>(x, 0x1357_9bdf_0246_8aceu64 as i64),
+            "haddps" => std::mem::transmute(_mm_hadd_ps(std::mem::transmute(x), std::mem::transmute(y))),
+            "hsubps" => std::mem::transmute(_mm_hsub_ps(std::mem::transmute(x), std::mem::transmute(y))),
+            "haddpd" => std::mem::transmute(_mm_hadd_pd(std::mem::transmute(x), std::mem::transmute(y))),
+            "hsubpd" => std::mem::transmute(_mm_hsub_pd(std::mem::transmute(x), std::mem::transmute(y))),
+            _ => unreachable!(),
+        })
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn sha_instructions_match_the_host_cpu() {
+    if !std::arch::is_x86_feature_detected!("sha") {
+        eprintln!("host has no SHA extensions: skipped");
+        return;
+    }
+    // dst = xmm1, src = xmm2, implicit xmm0 (sha256rnds2)
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("sha256rnds2", vec![0x0f, 0x38, 0xcb, 0xca]),
+        ("sha256msg1", vec![0x0f, 0x38, 0xcc, 0xca]),
+        ("sha256msg2", vec![0x0f, 0x38, 0xcd, 0xca]),
+        ("sha1nexte", vec![0x0f, 0x38, 0xc8, 0xca]),
+        ("sha1msg1", vec![0x0f, 0x38, 0xc9, 0xca]),
+        ("sha1msg2", vec![0x0f, 0x38, 0xca, 0xca]),
+        ("sha1rnds4_0", vec![0x0f, 0x3a, 0xcc, 0xca, 0]),
+        ("sha1rnds4_1", vec![0x0f, 0x3a, 0xcc, 0xca, 1]),
+        ("sha1rnds4_2", vec![0x0f, 0x3a, 0xcc, 0xca, 2]),
+        ("sha1rnds4_3", vec![0x0f, 0x3a, 0xcc, 0xca, 3]),
+    ];
+    for (name, code) in cases {
+        for (a, b, k) in vecs(6) {
+            let mut i = xmm(1, a.0, a.1).to_vec();
+            i.extend(xmm(2, b.0, b.1));
+            i.extend(xmm(0, k.0, k.1));
+            let (s, _) = exec(&code, &i);
+            let want = q(unsafe { host2::sha(name, h(a.0, a.1), h(b.0, b.1), h(k.0, k.1)) });
+            assert_eq!(x(&s, 1), want, "{name}");
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn aes_and_pclmul_match_the_host_cpu() {
+    if !std::arch::is_x86_feature_detected!("aes") || !std::arch::is_x86_feature_detected!("pclmulqdq") {
+        eprintln!("host has no AES/PCLMULQDQ: skipped");
+        return;
+    }
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("aesenc", vec![0x66, 0x0f, 0x38, 0xdc, 0xca]),
+        ("aesenclast", vec![0x66, 0x0f, 0x38, 0xdd, 0xca]),
+        ("aesdec", vec![0x66, 0x0f, 0x38, 0xde, 0xca]),
+        ("aesdeclast", vec![0x66, 0x0f, 0x38, 0xdf, 0xca]),
+        ("aesimc", vec![0x66, 0x0f, 0x38, 0xdb, 0xca]),
+        ("aeskeygenassist1", vec![0x66, 0x0f, 0x3a, 0xdf, 0xca, 0x01]),
+        ("aeskeygenassist36", vec![0x66, 0x0f, 0x3a, 0xdf, 0xca, 0x36]),
+        ("pclmul00", vec![0x66, 0x0f, 0x3a, 0x44, 0xca, 0x00]),
+        ("pclmul01", vec![0x66, 0x0f, 0x3a, 0x44, 0xca, 0x01]),
+        ("pclmul10", vec![0x66, 0x0f, 0x3a, 0x44, 0xca, 0x10]),
+        ("pclmul11", vec![0x66, 0x0f, 0x3a, 0x44, 0xca, 0x11]),
+    ];
+    let mut vs = vecs(4);
+    vs.push(((0, 0), (0, 0), (0, 0)));
+    vs.push(((!0, !0), (!0, !0), (0, 0)));
+    for (name, code) in cases {
+        for &(a, b, _) in &vs {
+            let mut i = xmm(1, a.0, a.1).to_vec();
+            i.extend(xmm(2, b.0, b.1));
+            let (s, _) = exec(&code, &i);
+            let want = q(unsafe { host2::aes(name, h(a.0, a.1), h(b.0, b.1)) });
+            assert_eq!(x(&s, 1), want, "{name} {a:x?} {b:x?}");
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn sse4_additions_match_the_host_cpu() {
+    if !std::arch::is_x86_feature_detected!("sse4.1") {
+        return;
+    }
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("psubusb", vec![0x66, 0x0f, 0xd8, 0xca]),
+        ("psubusw", vec![0x66, 0x0f, 0xd9, 0xca]),
+        ("pblendw", vec![0x66, 0x0f, 0x3a, 0x0e, 0xca, 0xa6]),
+        ("pinsrd", vec![0x66, 0x0f, 0x3a, 0x22, 0xca, 2]), // edx
+        ("pinsrq", vec![0x66, 0x48, 0x0f, 0x3a, 0x22, 0xca, 1]), // rdx
+        ("haddps", vec![0xf2, 0x0f, 0x7c, 0xca]),
+        ("hsubps", vec![0xf2, 0x0f, 0x7d, 0xca]),
+        ("haddpd", vec![0x66, 0x0f, 0x7c, 0xca]),
+        ("hsubpd", vec![0x66, 0x0f, 0x7d, 0xca]),
+    ];
+    let mut vs: Vec<_> = vecs(5).into_iter().map(|(a, b, _)| (a, b)).collect();
+    vs.push(((0x00ff_8001_7fff_0000, 0x1020_3040_5060_7080), (0x0100_ff00_8000_00ff, 0x2010_4030_6050_8070)));
+    let fa = ((1.5f32.to_bits() as u64) | (2.25f32.to_bits() as u64) << 32, ((-8.0f32).to_bits() as u64) | (0.125f32.to_bits() as u64) << 32);
+    let fb = ((0.5f32.to_bits() as u64) | (4.0f32.to_bits() as u64) << 32, (3.0f32.to_bits() as u64) | ((-0.375f32).to_bits() as u64) << 32);
+    vs.push((fa, fb));
+    vs.push(((1.25f64.to_bits(), (-7.5f64).to_bits()), (0.75f64.to_bits(), 2.5f64.to_bits())));
+    for (name, code) in cases {
+        for &(a, b) in &vs {
+            let mut i = xmm(1, a.0, a.1).to_vec();
+            i.extend(xmm(2, b.0, b.1));
+            i.push((2, if name == "pinsrd" { 0xffff_ffff_1357_9bdf } else { 0x1357_9bdf_0246_8ace }));
+            let (s, _) = exec(&code, &i);
+            let want = q(unsafe { host2::sse4(name, h(a.0, a.1), h(b.0, b.1)) });
+            assert_eq!(x(&s, 1), want, "{name} {a:x?} {b:x?}");
+        }
+    }
+    // pextrd / pextrq to a register
+    let (a, _, _) = vecs(1)[0];
+    let (s, _) = exec(&[0x66, 0x0f, 0x3a, 0x16, 0xca, 3], &[xmm(1, a.0, a.1)[0], xmm(1, a.0, a.1)[1], (2, !0)]);
+    assert_eq!(s.r[2], a.1 >> 32, "pextrd");
+    let (s, _) = exec(&[0x66, 0x48, 0x0f, 0x3a, 0x16, 0xca, 1], &[xmm(1, a.0, a.1)[0], xmm(1, a.0, a.1)[1]]);
+    assert_eq!(s.r[2], a.1, "pextrq");
+    // pextrd to memory
+    let (_, m) = exec(&[0x66, 0x0f, 0x3a, 0x16, 0x0f, 1], &[xmm(1, a.0, a.1)[0], xmm(1, a.0, a.1)[1], (7, 0x7000)]);
+    assert_eq!(m.read(0x7000, 4), a.0 >> 32, "pextrd mem");
+}
+
+#[test]
+fn movntdqa_loads_sixteen_bytes() {
+    // movntdqa xmm1, [rax]
+    let (s, m) = exec(&[0x66, 0x0f, 0x38, 0x2a, 0x08], &[(0, 0x7000)]);
+    assert_eq!(x(&s, 1), (m.read(0x7000, 8), m.read(0x7008, 8)));
+}
+
+#[test]
+fn bmi_bzhi_rorx_andn() {
+    let v = 0xf0f0_1234_89ab_cdefu64;
+    for n in [0u64, 1, 8, 31, 32, 63, 64, 200] {
+        // bzhi rax, rbx, rcx (64) and eax, ebx, ecx (32)
+        let (s, _) = exec(&[0xc4, 0xe2, 0xf0, 0xf5, 0xc3], &[(3, v), (1, n)]);
+        let want = if n >= 64 { v } else { v & ((1u64 << n) - 1) };
+        assert_eq!(s.r[0], want, "bzhi64 n={n}");
+        assert_eq!(s.r[CF as usize], (n >= 64) as u64, "bzhi64 cf n={n}");
+        assert_eq!(s.r[ZF as usize], (want == 0) as u64, "bzhi64 zf n={n}");
+        let (s, _) = exec(&[0xc4, 0xe2, 0x70, 0xf5, 0xc3], &[(3, v), (1, n)]);
+        let v32 = v as u32;
+        let want = if n >= 32 { v32 } else { v32 & ((1u32 << n) - 1) };
+        assert_eq!(s.r[0], want as u64, "bzhi32 n={n}");
+        assert_eq!(s.r[CF as usize], (n >= 32) as u64, "bzhi32 cf n={n}");
+    }
+    // rorx rax, rbx, 13 / eax, ebx, 5
+    let (s, _) = exec(&[0xc4, 0xe3, 0xfb, 0xf0, 0xc3, 13], &[(3, v)]);
+    assert_eq!(s.r[0], v.rotate_right(13));
+    let (s, _) = exec(&[0xc4, 0xe3, 0x7b, 0xf0, 0xc3, 5], &[(3, v)]);
+    assert_eq!(s.r[0], (v as u32).rotate_right(5) as u64);
+    // andn rax, rcx, rbx = !rcx & rbx
+    let (s, _) = exec(&[0xc4, 0xe2, 0xf0, 0xf2, 0xc3], &[(3, v), (1, 0x00ff_00ff_00ff_00ff)]);
+    assert_eq!(s.r[0], !0x00ff_00ff_00ff_00ffu64 & v);
+    assert_eq!([s.r[CF as usize], s.r[OF as usize], s.r[ZF as usize]], [0, 0, 0]);
+    let (s, _) = exec(&[0xc4, 0xe2, 0xf0, 0xf2, 0xc3], &[(3, 0xff), (1, 0xff)]);
+    assert_eq!((s.r[0], s.r[ZF as usize]), (0, 1));
+}
+
+#[test]
+fn enter_stc_pushfq_and_loop() {
+    // enter 0x20, 0: push rbp; rbp = rsp; rsp -= 0x20
+    let (s, m) = exec(&[0xc8, 0x20, 0x00, 0x00], &[(RSP, 0x8000), (5, 0x9999)]);
+    assert_eq!((s.r[RSP as usize], s.r[5]), (0x8000 - 8 - 0x20, 0x8000 - 8));
+    assert_eq!(m.read(0x8000 - 8, 8), 0x9999);
+    // enter 0x10, 2: push rbp; frame = rsp; rbp -= 8 and push [rbp]; push frame
+    let (s, m) = exec(&[0xc8, 0x10, 0x00, 0x02], &[(RSP, 0x8000), (5, 0x9000)]);
+    let inner = m.read(0x9000 - 8, 8);
+    assert_eq!(m.read(0x8000 - 8, 8), 0x9000);
+    assert_eq!(m.read(0x8000 - 16, 8), inner);
+    assert_eq!(m.read(0x8000 - 24, 8), 0x8000 - 8);
+    assert_eq!((s.r[5], s.r[RSP as usize]), (0x8000 - 8, 0x8000 - 24 - 0x10));
+    // stc; pushfq with ZF and SF set: image 0x202 | CF | ZF | SF
+    let (s, m) = exec(&[0xf9, 0x9c], &[(RSP, 0x8000), (ZF, 1), (SF, 1)]);
+    assert_eq!(s.r[CF as usize], 1);
+    assert_eq!(m.read(0x8000 - 8, 8), 0x202 | 1 | 1 << 6 | 1 << 7);
+    // loop / jrcxz: rcx is decremented by loop, the branch is a CondBr
+    for (code, mn_loop) in [(&[0xe2u8, 0x00][..], true), (&[0xe3, 0x00][..], false)] {
+        let mut xb = Xb::new(BTreeMap::new());
+        xb.open(0, IP, false);
+        let mut dec = Decoder::with_ip(64, code, IP, DecoderOptions::NONE);
+        let mut ins = iced_x86::Instruction::default();
+        dec.decode_out(&mut ins);
+        let f = xb.lift(&ins, 0).expect("lifted");
+        assert!(matches!(f, Flow::CondBr(..)), "loop/jrcxz is a conditional branch");
+        let _ = mn_loop;
+    }
+    let (s, _) = exec(&[0xe2, 0x00], &[(RCX, 5)]);
+    assert_eq!(s.r[RCX as usize], 4);
+}
+
+#[test]
+fn byte_string_ops_scasb_cmpsb_lodsb_xlatb() {
+    // mov dword [rdi], 0x00636261; xor eax,eax; mov rcx,-1; repne scasb  (strlen("abc"))
+    let code = [
+        0xc7, 0x07, 0x61, 0x62, 0x63, 0x00, 0x31, 0xc0, 0x48, 0xc7, 0xc1, 0xff, 0xff, 0xff, 0xff, 0xf2, 0xae,
+    ];
+    let (s, _) = exec(&code, &[(7, 0x7000)]);
+    assert_eq!(s.r[7], 0x7004);
+    assert_eq!(s.r[RCX as usize], (-1i64 - 4) as u64);
+    assert_eq!(s.r[ZF as usize], 1);
+    // repe cmpsb of two equal 3-byte strings then a mismatch: [rsi]="abcd" [rdi]="abce"
+    let code = [
+        0xc7, 0x06, 0x61, 0x62, 0x63, 0x64, // mov dword [rsi], "abcd"
+        0xc7, 0x07, 0x61, 0x62, 0x63, 0x65, // mov dword [rdi], "abce"
+        0xb9, 0x08, 0x00, 0x00, 0x00, // mov ecx, 8
+        0xf3, 0xa6, // repe cmpsb
+    ];
+    let (s, _) = exec(&code, &[(6, 0x7000), (7, 0x7100)]);
+    assert_eq!((s.r[6], s.r[7], s.r[RCX as usize]), (0x7004, 0x7104, 4));
+    assert_eq!((s.r[ZF as usize], s.r[CF as usize]), (0, 1)); // 'd' < 'e'
+    // lodsb; xlatb
+    let code = [
+        0xc7, 0x06, 0x03, 0x00, 0x00, 0x00, // mov dword [rsi], 3
+        0xc7, 0x43, 0x03, 0x2a, 0x00, 0x00, 0x00, // mov dword [rbx+3], 0x2a
+        0xac, // lodsb
+        0xd7, // xlatb
+    ];
+    let (s, _) = exec(&code, &[(6, 0x7000), (3, 0x7200)]);
+    assert_eq!((s.r[0] & 0xff, s.r[6]), (0x2a, 0x7001));
+}
