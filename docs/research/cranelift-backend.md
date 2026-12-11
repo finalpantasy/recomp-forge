@@ -116,8 +116,54 @@ runtime, linker, `dispatch.c` and debugging story as they are. It also falls bac
 to the C path for anything unsupported. The lazy JIT (B) solves a problem we no longer have:
 when the whole game compiles in about 12 s of wall time, compiling only reached functions saves
 seconds, and it adds a JIT, a cache and run-time lifting to the shipped runtime. Keep B for later,
-for missed-function recovery and mod support. Before switching the default, link one Cranelift
-shard into the DLL and boot to `main` (not done here: the brief excluded running the game).
+for missed-function recovery and mod support. Phase 2 below links the whole DLL from Cranelift objects and boots it.
+
+## Phase 2: lifted.dll from Cranelift objects, booted
+
+`recomp-clift build <elf> --program program.json -o <dir> --jobs 12` lifts and compiles 96
+shards on 12 threads and writes one COFF object per shard. It also writes `protos.h`, a
+`dispatch.c` with the same text contract as the C backend (`rf_dispatch_table`,
+`rf_dispatch_count`, `rf_lookup`) and `clift_support.c`, which holds out-of-line wrappers
+`rfc_fpop_s/d/s2` and `rfc_rdrand` around the header's inline helpers. The objects call
+these wrappers. `build-clift/build.sh` then compiles `dispatch.c`, the loader's `hooks.c` and
+the support unit with clang `-O1` and links them with the same flags as `build/relift.sh`
+(`-shared -Wl,--exclude-all-symbols`). Calls between lifted functions are direct rel32
+calls (hidden linkage). Stack probes are inline, so no `__cranelift_probestack` is needed. No
+unwind info is emitted, which is fine here because `rfb_resume` restores frames by hand and
+nothing uses SEH across lifted frames.
+
+| step | Cranelift path (wall) | clang path (wall, `relift.sh`) |
+|---|---|---|
+| lift + code generation | 21.2 to 28.6 s (lift 53 to 68 cpu-s, Cranelift 159 to 204 cpu-s, 12 threads) | lift and C emit 60 s, then clang over 997 units: the 540 s `timeout` round ends before all units are done (2,635 cpu-s per full build) |
+| dispatch.c + hooks.c + support | 4.9 to 5.5 s | in the above |
+| link | 0.8 to 1.2 s | similar |
+| **total** | **27 to 35 s** | **over 10 minutes**, needing more than one `relift.sh` round |
+
+The DLL is 333 MB (clang `-O1`: 195 MB). Its export table equals the clang DLL's: the same 6
+names (`rf_dispatch_count`, `rf_dispatch_table`, `rf_lookup`, `rfb_call`, `rfb_resume`,
+`rfb_set_hooks`), checked with `llvm-objdump -p`. Imported DLLs are identical too.
+
+**Boot** (main eeeb616, same lifter and loader for both, `recomp-boot-linux` from the
+linux-boot target, 240 s limit, private home `run-clift/home` for runs 4 and 5):
+
+| run | DLL | stop | game.log lines | import calls |
+|---|---|---|---|---|
+| clift-0-clang, clift-3-clang, clift-5-clang | clang | host 0xc0000005 in guest `f_1bf3830`+0x143 (read of -1) | 352 | 12,766,683 / 12,749,043 / 12,779,579 |
+| clift-1 | Cranelift | same function, same guest registers and call chain | (not kept) | 12,755,077 |
+| clift-2, clift-4 | Cranelift | 240 s time limit (no crash) | 14,327 (log size cap) | 449,304,431 / 317,370,135 |
+
+The first 351 game.log lines match between the clang and Cranelift runs, apart from
+timestamps. Both reach `[sys] Unable to connect to X server.` and
+`[gl] Failed to resolve glXSwapIntervalSGI`. The clang DLL then crashes every time (3 of 3) in
+`f_1bf3830`, an X input-method setup function (strings `clientWindow`, `focusWindow`,
+`inputStyle`; `recomp-triage crash`), at the same place that 1 of 3 Cranelift runs crash.
+The other 2 Cranelift runs continue to `[net] LOG INFO: Started` and
+`Setting UI reference mode to: 1440x900`, then enumerate sound drivers without end
+(`[sound] Driver 13970 = (0 Hz)`) until the time limit. That loop is an HLE issue for the boot
+worker. The crash in `f_1bf3830` is timing- or memory-content-dependent (the X display state
+after a failed connect), not a backend bug: both backends hit it in the same guest function
+with identical guest state. The boot worker's `boot40` stop in `f_22f0610` was not reproduced
+in these runs.
 
 ## Reproduce
 
@@ -125,4 +171,5 @@ shard into the DLL and boot to `main` (not done here: the brief excluded running
 recomp-clift equiv --binary <amtrucks> --program program.json --sample 1000 --runs 8
 recomp-clift speed --binary <amtrucks> --program program.json --configs none-p,speed-p --every 50 --c-out <dir>
 recomp-clift hot --c-out <dir>   # then clang -O1/-O2 hot.c driver.c
+recomp-clift build <amtrucks> --program program.json -o build-clift --jobs 12   # then build-clift/build.sh links lifted.dll
 ```

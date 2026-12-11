@@ -7,6 +7,8 @@
 //!   a sample so clang can be timed on the same functions.
 //! - `hot`: run the hot-loop benchmarks under the JIT and write the C build of the same loops.
 
+mod build;
+
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use cranelift_codegen::Context;
@@ -70,6 +72,22 @@ enum Cmd {
         #[arg(long)]
         obj_out: Option<PathBuf>,
     },
+    /// Build the lifted DLL objects with Cranelift (plus dispatch.c and a support unit).
+    Build {
+        binary: PathBuf,
+        #[arg(long)]
+        program: PathBuf,
+        #[arg(short, long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 12)]
+        jobs: usize,
+        #[arg(long, default_value_t = 96)]
+        shards: usize,
+        #[arg(long, default_value = "speed")]
+        opt: String,
+        #[arg(long)]
+        no_promote: bool,
+    },
     Hot {
         /// Write hot.c, driver.c and recomp_rt.h here.
         #[arg(long)]
@@ -122,6 +140,10 @@ fn main() -> Result<()> {
             obj_out,
         } => speed(&binary, &program, limit, &configs, unit, every, c_out, obj_out),
         Cmd::Hot { c_out } => hot_bench(&c_out),
+        Cmd::Build { binary, program, out, jobs, shards, opt, no_promote } => {
+            let (img, prog) = load(&binary, &program)?;
+            build::build(&img, &prog, &out, jobs, shards, &opt, !no_promote)
+        }
     }
 }
 
