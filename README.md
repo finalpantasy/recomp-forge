@@ -226,6 +226,7 @@ What recomp-forge adds:
 | `recomp-rt-linux-gfx` | X11 to Win32 windows and input, GLX to WGL, `dlopen`ed GL and Vulkan forwarded to the Windows drivers |
 | `recomp-rt-linux-bridge` | FMOD and Steam API calls forwarded to the Windows DLLs in your own install; `steam-gen` builds method tables from Steamworks SDK headers you supply |
 | **Tooling** | |
+| `recomp-forge` | Front door: `doctor` identifies a binary and prints the plan and commands; `tools` lists every tool |
 | `recomp-mcp` | MCP server: functions, xrefs, strings, constants, disassembly, lifted C, RTTI and coverage for AI agents |
 | `recomp-triage` | Reads a boot log, link map and CFG and names the guest function and instruction behind a crash or hang |
 | `recomp-clift` | Cranelift backend: compiles the lifter IR straight to COFF objects, no C. Builds the whole ATS DLL in 18 s for an x86-64-v2 baseline CPU; it boots through the same startup as the clang build |
