@@ -1833,7 +1833,7 @@ pub fn render_operands(ins: &Instruction) -> Option<String> {
     // x87 memory forms print an implicit `st` operand that iced keeps out of op_count.
     if matches!(
         ins.mnemonic(),
-        Mnemonic::Fld | Mnemonic::Fst | Mnemonic::Fstp | Mnemonic::Fistp | Mnemonic::Fisttp
+        Mnemonic::Xlatb | Mnemonic::Fld | Mnemonic::Fst | Mnemonic::Fstp | Mnemonic::Fistp | Mnemonic::Fisttp
     ) {
         return None;
     }
