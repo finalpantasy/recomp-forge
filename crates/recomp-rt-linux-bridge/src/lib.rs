@@ -307,11 +307,21 @@ fn translate_struct(rt: &Arc<Runtime>, g: u64, kind: StructKind) -> Option<Vec<u
             cb(&mut b, 160, CbKind::Plain, &mut put);
         }
         StructKind::BankInfo => {
-            // FMOD copies userdatalength bytes from userdata: hand it a host pointer when it has bytes.
+            // With userdatalength > 0 FMOD copies the bytes into its own (host) memory and hands the
+            // callbacks a pointer to that copy, which guest code cannot read. Keep the bytes in guest
+            // memory instead (a copy that outlives the call, like FMOD's) and pass that pointer with
+            // length 0, which FMOD forwards to the callbacks unchanged. One small copy per bank load.
             let ud = get(&b, 8);
             let ulen = if b.len() >= 20 { u32::from_le_bytes(b[16..20].try_into().unwrap()) } else { 0 };
             if ud != 0 && ulen > 0 {
-                put(&mut b, 8, hp(rt, ud));
+                if let Some(bytes) = rt.mem.read_vec(ud, ulen as usize) {
+                    let copy = rt.heap_alloc(ulen as u64, 16);
+                    if copy != 0 {
+                        rt.mem.write(copy, &bytes);
+                        put(&mut b, 8, copy);
+                        b[16..20].copy_from_slice(&0u32.to_le_bytes());
+                    }
+                }
             }
             cb(&mut b, 24, CbKind::FileOpen, &mut put);
             cb(&mut b, 32, CbKind::Plain, &mut put);

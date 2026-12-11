@@ -109,6 +109,8 @@ unsafe impl Sync for Globals {}
 static G: OnceLock<Globals> = OnceLock::new();
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static MAIN_START: AtomicU64 = AtomicU64::new(0);
+/// Guest executable segment [start, end), for the stack scan at STOP.
+static TEXT: (AtomicU64, AtomicU64) = (AtomicU64::new(0), AtomicU64::new(0));
 
 fn g() -> &'static Globals {
     G.get().expect("globals")
@@ -520,6 +522,10 @@ fn main() -> Result<()> {
     let a = Args::parse();
     let file = std::fs::read(&a.elf).context("read ELF")?;
     let img = ElfImage::parse(&file)?;
+    if let Some(s) = img.segments.iter().find(|s| s.flags & 1 != 0) {
+        TEXT.0.store(s.vaddr, Ordering::Relaxed);
+        TEXT.1.store(s.vaddr + s.memsz, Ordering::Relaxed);
+    }
     let mut path_map = PathMap::default();
     path_map.rules.push(("/game".into(), a.game_dir.clone()));
     path_map.rules.push(("/home/ats".into(), a.home_dir.clone()));
@@ -760,6 +766,16 @@ fn triage_lines() {
     }
     say(&format!("guest chain: {}", chain.iter().map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(" ")));
     say(&format!("guest this: ptr={rdi:#x} vtable={:#x}", rd(rdi)));
+    // frame pointers are often omitted: list every stack slot that holds a code address
+    let (tlo, thi) = (TEXT.0.load(Ordering::Relaxed), TEXT.1.load(Ordering::Relaxed));
+    let mut scan = vec![];
+    for i in 0..256u64 {
+        let v = rd(rsp + 8 * i);
+        if v >= tlo && v < thi {
+            scan.push(format!("+{:#x}:{v:#x}", 8 * i));
+        }
+    }
+    say(&format!("guest stack code addrs: {}", scan.join(" ")));
     unsafe {
         let p = GetCurrentProcess();
         let mut mods = [0isize; 512];

@@ -77,6 +77,9 @@ pub fn special(rt: &Arc<Runtime>, name: &str, target: usize, a: &[u64; SLOTS], r
     if let Some((named, ranged)) = is_map(name) {
         let p = call(target, &a[..4]);
         if p == 0 {
+            let e = real("glGetError");
+            let err = if e != 0 { call(e, &[]) & 0xffff } else { 0 };
+            rt.log(format!("{name}({:#x}, {:#x}, {:#x}, {:#x}) failed: glGetError {err:#x}", a[0], a[1], a[2], a[3]));
             return Some(0);
         }
         let (flags, len) = if ranged { (a[3] as u32, a[2] as usize) } else { (legacy_flags(a[1] as u32), map_length(named, a[0] as u32)) };

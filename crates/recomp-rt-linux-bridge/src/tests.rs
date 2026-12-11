@@ -724,3 +724,22 @@ fn steam_warning_hook_trampoline() {
     drop(w);
     assert_eq!(crate::steam_if::warning_hook_for_test(&rt, 0), 0);
 }
+
+#[test]
+fn bank_info_userdata_stays_in_guest_memory() {
+    // FMOD_STUDIO_BANK_INFO { int size; void *userdata; int userdatalength; 4 callbacks }: FMOD would
+    // copy userdatalength bytes to host memory and give the guest callback a host pointer
+    let (rt, _r, _rep) = setup();
+    let info = rt.heap_alloc(56, 16);
+    let ud = rt.heap_alloc(16, 16);
+    rt.mem.write(ud, b"/sound/x.bank\0");
+    rt.mem.write_u32(info, 56);
+    rt.mem.write_u64(info + 8, ud);
+    rt.mem.write_u32(info + 16, 14);
+    let b = translate_struct(&rt, info, StructKind::BankInfo).unwrap();
+    let p = u64::from_le_bytes(b[8..16].try_into().unwrap());
+    assert_eq!(u32::from_le_bytes(b[16..20].try_into().unwrap()), 0, "length 0: FMOD passes the pointer through");
+    assert!(rt.mem.contains(p, 14), "userdata must be a guest address");
+    assert_ne!(p, ud, "a copy that outlives the caller's buffer");
+    assert_eq!(rt.mem.read_vec(p, 14).unwrap(), b"/sound/x.bank\0");
+}
