@@ -276,9 +276,12 @@ extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64, c
             if matches!(name.as_str(), "getenv" | "secure_getenv" | "fopen" | "fopen64" | "access" | "stat" | "stat64" | "__xstat" | "lstat" | "realpath" | "readlink" | "getcwd" | "getpwuid" | "getpwuid_r" | "mkdir" | "chdir" | "opendir" | "dlopen" | "open" | "open64") {
                 let a = if name.starts_with("__x") { regs.arg(1) } else { regs.arg(0) };
                 let s = g.rt.mem.cstr(a).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-                let _ = writeln!(g.log.lock().unwrap(), "arg: {name}({s:?})");
+                let _ = writeln!(g.log.lock().unwrap(), "arg: {name}({s:?}) fs={fs:#x}");
             }
             g.rt.invoke(&mut regs, target);
+            if matches!(name.as_str(), "pthread_self" | "gettid" | "pthread_equal" | "sched_getcpu" | "syscall" | "pthread_getspecific" | "pthread_setspecific" | "pthread_key_create" | "pthread_create") {
+                let _ = writeln!(g.log.lock().unwrap(), "tid: {name} a0={:#x} a1={:#x} ret={:#x} fs={:#x} host={:?}", env, regs.arg(1), regs.gpr[RAX], fs, std::thread::current().id());
+            }
             from_regs(c, &regs);
             if matches!(name.as_str(), "_setjmp" | "setjmp" | "__sigsetjmp" | "sigsetjmp" | "__setjmp") {
                 let mut b = [0u64; 30];

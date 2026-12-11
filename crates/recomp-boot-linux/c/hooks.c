@@ -18,8 +18,10 @@ RF_EXPORT void rfb_set_hooks(DispFn d, UnhFn u, SysFn s) { h_disp = d; h_unh = u
 RF_EXPORT int rfb_call(GuestRegsX64 *r, GuestMem *m, uint64_t addr, uint64_t fs) {
     RfFn f = rf_lookup(addr);
     if (!f) return 1;
+    uint64_t saved = tls_fs;
     tls_fs = fs;
     f(r, m);
+    tls_fs = saved; /* a nested host-initiated call on another guest thread's registers must not leak its fs base */
     return 0;
 }
 
