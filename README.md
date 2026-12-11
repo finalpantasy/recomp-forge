@@ -1,7 +1,7 @@
 # recomp-forge
 
 Reverse-engineering toolkit for **static recompilation** of games you own: PC executables
-(x86 / x86-64 PE) and Nintendo Switch / Switch 2 executables (AArch64 NSO / NRO).
+(x86 / x86-64 PE and Linux ELF) and Nintendo Switch / Switch 2 executables (AArch64 NSO / NRO).
 
 Written in Rust. Every tool is a library crate with a small CLI, and they share one JSON
 format for functions and control-flow graphs (`recomp-core::Program`), so the output of one
@@ -28,6 +28,18 @@ Ghidra / REA ─► recomp-export ───┘        │                 │
 | `recomp-trace` | Trace recorder and differ: find the first divergence between a recomp run and an emulator run |
 | `recomp-sniff` | Data-file sniffer: magic, entropy, pointer tables, repeated struct inference |
 | `recomp-export` | Ghidra (Java script) and REA exporters into `program.json` |
+| `recomp-rt-linux` | Runtime for recompiled Linux x86-64 programs on Windows: guest memory, TLS, threads, libc / pthread / stdio / files (through a path map), syscalls, setjmp, signals |
+| `recomp-rt-linux-gfx` | X11 to Win32 windows and input, GLX to WGL, `dlopen`ed GL and Vulkan forwarded to the Windows drivers with pointer and callback translation |
+| `recomp-rt-linux-bridge` | Linux FMOD and Steam API calls forwarded to the Windows DLLs from the player's own install (SysV to Win64 thunks, Itanium to MSVC vtables); `steam-gen` builds the method tables from the public Steamworks SDK headers you supply |
+| `recomp-boot-linux` | Loader: maps a recompiled ELF's data, sets up the stack and environment, runs it through the runtime |
+| `recomp-difftest` | Runs thousands of lifted functions against the original machine code in Unicorn and ranks every mismatch |
+
+## Status
+
+The first full target is the Linux build of a commercial truck simulator, recompiled to run on
+Windows: 161,750 functions lift to C and compile into one DLL; the program boots through its own
+startup (CPU detection, memory pools, archive checks, renderer selection) and writes its own log.
+No game window yet. Nothing from the game ships here: each player runs the tools on their own copy.
 
 ## Scope
 
