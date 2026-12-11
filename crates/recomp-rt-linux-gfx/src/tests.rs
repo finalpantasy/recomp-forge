@@ -446,3 +446,373 @@ fn offset_vulkan_pnext_chain_and_allocator_are_translated() {
     assert_ne!(inst, 0);
     call(&rt, &mut r, "vkDestroyInstance", &[inst, 0]);
 }
+
+/// Minimal SPIR-V module: an empty `main` for the given execution model (0 vertex, 4 fragment).
+fn spirv_empty_main(model: u32) -> Vec<u8> {
+    let mut w: Vec<u32> = vec![0x0723_0203, 0x0001_0000, 0, 5, 0];
+    w.extend([(2 << 16) | 17, 1]); // Capability Shader
+    w.extend([(3 << 16) | 14, 0, 1]); // MemoryModel Logical GLSL450
+    w.extend([(5 << 16) | 15, model, 1, 0x6e69_616d, 0]); // EntryPoint %1 "main"
+    if model == 4 {
+        w.extend([(3 << 16) | 16, 1, 7]); // ExecutionMode OriginUpperLeft
+    }
+    w.extend([(2 << 16) | 19, 2]); // TypeVoid
+    w.extend([(3 << 16) | 33, 3, 2]); // TypeFunction
+    w.extend([(5 << 16) | 54, 2, 1, 0, 3]); // Function
+    w.extend([(2 << 16) | 248, 4, (1 << 16) | 253, (1 << 16) | 56]);
+    w.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+/// The call sequence a runtime-loaded Vulkan renderer makes: commands fetched by name through
+/// `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`, instance, physical device and features chain,
+/// device, swapchain on the hidden window, render pass, pipeline from SPIR-V, one frame, present.
+#[test]
+fn vulkan_device_sequence_presents_a_frame_through_swapchain() {
+    let (rt, mut r) = setup();
+    let (dpy, win) = open_window(&rt, &mut r);
+    let z = |n: u64| {
+        let a = rt.mem.arena_alloc(n.max(8), 16).unwrap();
+        rt.mem.write(a, &vec![0u8; n.max(8) as usize]);
+        a
+    };
+    let (w32, w64) = (|a: u64, o: u64, v: u32| rt.mem.write_u32(a + o, v), |a: u64, o: u64, v: u64| rt.mem.write_u64(a + o, v));
+    let gp = |rt: &Arc<Runtime>, r: &mut Regs, dev: u64, n: &str| call(rt, r, if dev == 0 { "vkGetInstanceProcAddr" } else { "vkGetDeviceProcAddr" }, &[dev, gstr(rt, n)]);
+    let vk = |rt: &Arc<Runtime>, r: &mut Regs, n: &str, a: &[u64]| -> i32 {
+        // through the address the guest would have been handed
+        let addr = call(rt, r, "vkGetInstanceProcAddr", &[INST.load(std::sync::atomic::Ordering::Relaxed), gstr(rt, n)]);
+        assert_ne!(addr, 0, "{n} not resolved");
+        let name = rt.imports.read().unwrap().at(addr).unwrap().name.clone();
+        call(rt, r, &name, a) as u32 as i32
+    };
+    // instance, Vulkan 1.2
+    let names = z(16);
+    w64(names, 0, gstr(&rt, "VK_KHR_surface"));
+    w64(names, 8, gstr(&rt, "VK_KHR_xlib_surface"));
+    let app = z(48);
+    w32(app, 44, (1 << 22) | (2 << 12));
+    let ci = z(64);
+    w32(ci, 0, 1);
+    w64(ci, 24, app);
+    w32(ci, 48, 2);
+    w64(ci, 56, names);
+    let out = z(8);
+    assert_eq!(call(&rt, &mut r, "vkCreateInstance", &[ci, 0, out]) as u32, 0);
+    let inst = rt.mem.read_u64(out);
+    INST.store(inst, std::sync::atomic::Ordering::Relaxed);
+    // surface
+    let sci = z(40);
+    w32(sci, 0, 1000004000);
+    w64(sci, 24, dpy);
+    w64(sci, 32, win);
+    let surf_p = z(8);
+    assert_eq!(vk(&rt, &mut r, "vkCreateXlibSurfaceKHR", &[inst, sci, 0, surf_p]), 0);
+    let surf = rt.mem.read_u64(surf_p);
+    // physical device
+    let cnt = z(8);
+    assert_eq!(vk(&rt, &mut r, "vkEnumeratePhysicalDevices", &[inst, cnt, 0]), 0);
+    let n = rt.mem.read_u32(cnt) as u64;
+    assert!(n > 0, "no physical device");
+    let pds = z(8 * n);
+    assert_eq!(vk(&rt, &mut r, "vkEnumeratePhysicalDevices", &[inst, cnt, pds]) & !5, 0);
+    let pd = rt.mem.read_u64(pds);
+    // properties2 with a Vulkan 1.2 properties element: output chain filled by the driver
+    let p12 = z(736);
+    w32(p12, 0, 52);
+    let props = z(840);
+    w32(props, 0, 1000059001);
+    w64(props, 8, p12);
+    call(&rt, &mut r, "vkGetPhysicalDeviceProperties2", &[pd, props]);
+    let api = rt.mem.read_u32(props + 16);
+    assert!(api >= (1 << 22) | (2 << 12), "device api {api:#x} below 1.2");
+    // features2 + 1.2 features, then the same chain enables them at device creation
+    let f12 = z(208);
+    w32(f12, 0, 51);
+    let f2 = z(240);
+    w32(f2, 0, 1000059000);
+    w64(f2, 8, f12);
+    call(&rt, &mut r, "vkGetPhysicalDeviceFeatures2", &[pd, f2]);
+    let (dual_src, indep) = (rt.mem.read_u32(f2 + 16 + 4 * 4), rt.mem.read_u32(f2 + 16 + 4 * 5));
+    assert!(dual_src <= 1 && indep <= 1);
+    // queue family with graphics and present
+    call(&rt, &mut r, "vkGetPhysicalDeviceQueueFamilyProperties", &[pd, cnt, 0]);
+    let nq = rt.mem.read_u32(cnt) as u64;
+    let qf = z(24 * nq);
+    call(&rt, &mut r, "vkGetPhysicalDeviceQueueFamilyProperties", &[pd, cnt, qf]);
+    let sup = z(8);
+    let family = (0..nq as u32)
+        .find(|&i| {
+            rt.mem.read_u32(qf + 24 * i as u64) & 1 != 0 && {
+                vk(&rt, &mut r, "vkGetPhysicalDeviceSurfaceSupportKHR", &[pd, i as u64, surf, sup]);
+                rt.mem.read_u32(sup) != 0
+            }
+        })
+        .expect("graphics+present family") as u64;
+    // device
+    let prio = z(8);
+    rt.mem.write(prio, &1f32.to_le_bytes());
+    let qci = z(40);
+    w32(qci, 0, 2);
+    w32(qci, 20, family as u32);
+    w32(qci, 24, 1);
+    w64(qci, 32, prio);
+    let dext = z(8);
+    w64(dext, 0, gstr(&rt, "VK_KHR_swapchain"));
+    let dci = z(72);
+    w32(dci, 0, 3);
+    w64(dci, 8, f2);
+    w32(dci, 20, 1);
+    w64(dci, 24, qci);
+    w32(dci, 48, 1);
+    w64(dci, 56, dext);
+    let dev_p = z(8);
+    assert_eq!(vk(&rt, &mut r, "vkCreateDevice", &[pd, dci, 0, dev_p]), 0, "vkCreateDevice");
+    let dev = rt.mem.read_u64(dev_p);
+    // the device table: every command a renderer fetches resolves to a guest thunk
+    for n in [
+        "vkCreateSwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR", "vkCreateRenderPass", "vkCreateGraphicsPipelines",
+        "vkCmdSetDepthBias", "vkCmdSetBlendConstants", "vkCmdSetLineWidth", "vkCmdSetDepthBounds", "vkCmdPipelineBarrier", "vkGetBufferMemoryRequirements2",
+    ] {
+        assert_ne!(gp(&rt, &mut r, dev, n), 0, "{n}");
+    }
+    assert_eq!(gp(&rt, &mut r, dev, "vkNotACommand"), 0);
+    let q = z(8);
+    call(&rt, &mut r, "vkGetDeviceQueue", &[dev, family, 0, q]);
+    let queue = rt.mem.read_u64(q);
+    assert_ne!(queue, 0);
+    // swapchain
+    let caps = z(52);
+    assert_eq!(vk(&rt, &mut r, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", &[pd, surf, caps]), 0);
+    let (min_img, ext_w, ext_h) = (rt.mem.read_u32(caps), rt.mem.read_u32(caps + 8), rt.mem.read_u32(caps + 12));
+    let (ext_w, ext_h) = if ext_w == 0xFFFF_FFFF || ext_w == 0 { (320, 200) } else { (ext_w, ext_h) };
+    vk(&rt, &mut r, "vkGetPhysicalDeviceSurfaceFormatsKHR", &[pd, surf, cnt, 0]);
+    let nf = rt.mem.read_u32(cnt) as u64;
+    let fm = z(8 * nf);
+    vk(&rt, &mut r, "vkGetPhysicalDeviceSurfaceFormatsKHR", &[pd, surf, cnt, fm]);
+    let (format, space) = (rt.mem.read_u32(fm), rt.mem.read_u32(fm + 4));
+    let sci = z(104);
+    w32(sci, 0, 1000001000);
+    w64(sci, 24, surf);
+    w32(sci, 32, min_img.max(2));
+    w32(sci, 36, format);
+    w32(sci, 40, space);
+    w32(sci, 44, ext_w);
+    w32(sci, 48, ext_h);
+    w32(sci, 52, 1);
+    w32(sci, 56, 0x10); // color attachment
+    w32(sci, 80, 1); // identity transform
+    w32(sci, 84, 1); // opaque
+    w32(sci, 88, 2); // FIFO
+    w32(sci, 92, 1);
+    let sc_p = z(8);
+    assert_eq!(vk(&rt, &mut r, "vkCreateSwapchainKHR", &[dev, sci, 0, sc_p]), 0, "vkCreateSwapchainKHR");
+    let sc = rt.mem.read_u64(sc_p);
+    call(&rt, &mut r, "vkGetSwapchainImagesKHR", &[dev, sc, cnt, 0]);
+    let ni = rt.mem.read_u32(cnt) as u64;
+    assert!(ni >= 1);
+    let imgs = z(8 * ni);
+    call(&rt, &mut r, "vkGetSwapchainImagesKHR", &[dev, sc, cnt, imgs]);
+    // render pass: one color attachment, cleared, presented
+    let att = z(36);
+    w32(att, 4, format);
+    w32(att, 8, 1);
+    w32(att, 12, 1); // clear
+    w32(att, 16, 0); // store
+    w32(att, 20, 2);
+    w32(att, 24, 1);
+    w32(att, 32, 1000001002);
+    let aref = z(8);
+    w32(aref, 4, 2);
+    let sub = z(72);
+    w32(sub, 24, 1);
+    w64(sub, 32, aref);
+    let rpci = z(64);
+    w32(rpci, 0, 38);
+    w32(rpci, 20, 1);
+    w64(rpci, 24, att);
+    w32(rpci, 32, 1);
+    w64(rpci, 40, sub);
+    let h = z(8);
+    assert_eq!(call(&rt, &mut r, "vkCreateRenderPass", &[dev, rpci, 0, h]) as u32, 0);
+    let rp = rt.mem.read_u64(h);
+    // image views and framebuffers
+    let mut fbs = vec![];
+    for i in 0..ni {
+        let ivci = z(80);
+        w32(ivci, 0, 15);
+        w64(ivci, 24, rt.mem.read_u64(imgs + 8 * i));
+        w32(ivci, 32, 1);
+        w32(ivci, 36, format);
+        w32(ivci, 56, 1);
+        w32(ivci, 64, 1);
+        w32(ivci, 72, 1);
+        assert_eq!(call(&rt, &mut r, "vkCreateImageView", &[dev, ivci, 0, h]) as u32, 0);
+        let view = z(8);
+        w64(view, 0, rt.mem.read_u64(h));
+        let fci = z(64);
+        w32(fci, 0, 37);
+        w64(fci, 24, rp);
+        w32(fci, 32, 1);
+        w64(fci, 40, view);
+        w32(fci, 48, ext_w);
+        w32(fci, 52, ext_h);
+        w32(fci, 56, 1);
+        assert_eq!(call(&rt, &mut r, "vkCreateFramebuffer", &[dev, fci, 0, h]) as u32, 0);
+        fbs.push(rt.mem.read_u64(h));
+    }
+    // pipeline from SPIR-V
+    let mut mods = vec![];
+    for model in [0u32, 4] {
+        let code = spirv_empty_main(model);
+        let c = z(code.len() as u64);
+        rt.mem.write(c, &code);
+        let smci = z(40);
+        w32(smci, 0, 16);
+        w64(smci, 24, code.len() as u64);
+        w64(smci, 32, c);
+        assert_eq!(call(&rt, &mut r, "vkCreateShaderModule", &[dev, smci, 0, h]) as u32, 0, "vkCreateShaderModule");
+        mods.push(rt.mem.read_u64(h));
+    }
+    let plci = z(48);
+    w32(plci, 0, 30);
+    assert_eq!(call(&rt, &mut r, "vkCreatePipelineLayout", &[dev, plci, 0, h]) as u32, 0);
+    let layout = rt.mem.read_u64(h);
+    let stages = z(96);
+    for (i, (stage, m)) in [(1u32, mods[0]), (0x10, mods[1])].into_iter().enumerate() {
+        let s = stages + 48 * i as u64;
+        w32(s, 0, 18);
+        w32(s, 20, stage);
+        w64(s, 24, m);
+        w64(s, 32, gstr(&rt, "main"));
+    }
+    let vi = z(48);
+    w32(vi, 0, 19);
+    let ia = z(32);
+    w32(ia, 0, 20);
+    w32(ia, 20, 3);
+    let vp = z(48);
+    w32(vp, 0, 22);
+    w32(vp, 20, 1);
+    w32(vp, 32, 1);
+    let rs = z(64);
+    w32(rs, 0, 23);
+    rt.mem.write(rs + 56, &1f32.to_le_bytes());
+    let ms = z(48);
+    w32(ms, 0, 24);
+    w32(ms, 20, 1);
+    let cba = z(32);
+    w32(cba, 28, 0xF);
+    let cb = z(56);
+    w32(cb, 0, 26);
+    w32(cb, 28, 1);
+    w64(cb, 32, cba);
+    let dyns = z(16);
+    for (i, d) in [0u32, 1, 2, 3, 4].iter().enumerate() {
+        w32(dyns, 4 * i as u64, *d); // viewport, scissor, line width, depth bias, blend constants
+    }
+    let dy = z(32);
+    w32(dy, 0, 27);
+    w32(dy, 20, 5);
+    w64(dy, 24, dyns);
+    let gpci = z(144);
+    w32(gpci, 0, 28);
+    w32(gpci, 20, 2);
+    for (o, v) in [(24, stages), (32, vi), (40, ia), (56, vp), (64, rs), (72, ms), (88, cb), (96, dy), (104, layout), (112, rp)] {
+        w64(gpci, o, v);
+    }
+    w32(gpci, 136, 0xFFFF_FFFF);
+    assert_eq!(call(&rt, &mut r, "vkCreateGraphicsPipelines", &[dev, 0, 1, gpci, 0, h]) as u32, 0, "vkCreateGraphicsPipelines");
+    let pipe = rt.mem.read_u64(h);
+    // command buffer
+    let cpci = z(24);
+    w32(cpci, 0, 39);
+    w32(cpci, 20, family as u32);
+    assert_eq!(call(&rt, &mut r, "vkCreateCommandPool", &[dev, cpci, 0, h]) as u32, 0);
+    let pool = rt.mem.read_u64(h);
+    let cbai = z(32);
+    w32(cbai, 0, 40);
+    w64(cbai, 16, pool);
+    w32(cbai, 28, 1);
+    assert_eq!(call(&rt, &mut r, "vkAllocateCommandBuffers", &[dev, cbai, h]) as u32, 0);
+    let cmd = rt.mem.read_u64(h);
+    let sem_ci = z(24);
+    w32(sem_ci, 0, 9);
+    let (sem_acq, sem_done) = (z(8), z(8));
+    call(&rt, &mut r, "vkCreateSemaphore", &[dev, sem_ci, 0, sem_acq]);
+    call(&rt, &mut r, "vkCreateSemaphore", &[dev, sem_ci, 0, sem_done]);
+    let idx = z(8);
+    assert_eq!(call(&rt, &mut r, "vkAcquireNextImageKHR", &[dev, sc, u64::MAX, rt.mem.read_u64(sem_acq), 0, idx]) as u32 & !0x3, 0, "acquire");
+    let frame = rt.mem.read_u32(idx) as usize;
+    let bi = z(32);
+    w32(bi, 0, 42);
+    assert_eq!(call(&rt, &mut r, "vkBeginCommandBuffer", &[cmd, bi]) as u32, 0);
+    let clear = z(16);
+    rt.mem.write(clear, &0.2f32.to_le_bytes());
+    rt.mem.write(clear + 8, &0.8f32.to_le_bytes());
+    rt.mem.write(clear + 12, &1f32.to_le_bytes());
+    let rbi = z(64);
+    w32(rbi, 0, 43);
+    w64(rbi, 16, rp);
+    w64(rbi, 24, fbs[frame]);
+    w32(rbi, 40, ext_w);
+    w32(rbi, 44, ext_h);
+    w32(rbi, 48, 1);
+    w64(rbi, 56, clear);
+    call(&rt, &mut r, "vkCmdBeginRenderPass", &[cmd, rbi, 0]);
+    call(&rt, &mut r, "vkCmdBindPipeline", &[cmd, 0, pipe]);
+    let viewport = z(24);
+    rt.mem.write(viewport + 8, &(ext_w as f32).to_le_bytes());
+    rt.mem.write(viewport + 12, &(ext_h as f32).to_le_bytes());
+    rt.mem.write(viewport + 20, &1f32.to_le_bytes());
+    call(&rt, &mut r, "vkCmdSetViewport", &[cmd, 0, 1, viewport]);
+    let scissor = z(16);
+    w32(scissor, 8, ext_w);
+    w32(scissor, 12, ext_h);
+    call(&rt, &mut r, "vkCmdSetScissor", &[cmd, 0, 1, scissor]);
+    // floats arrive in XMM registers under System V
+    r.xmm[0][0] = 1f32.to_bits() as u64;
+    call(&rt, &mut r, "vkCmdSetLineWidth", &[cmd]);
+    r.xmm[0][0] = 0;
+    r.xmm[1][0] = 0;
+    r.xmm[2][0] = 0;
+    call(&rt, &mut r, "vkCmdSetDepthBias", &[cmd]);
+    call(&rt, &mut r, "vkCmdSetBlendConstants", &[cmd, z(16)]);
+    call(&rt, &mut r, "vkCmdDraw", &[cmd, 3, 1, 0, 0]);
+    call(&rt, &mut r, "vkCmdEndRenderPass", &[cmd]);
+    assert_eq!(call(&rt, &mut r, "vkEndCommandBuffer", &[cmd]) as u32, 0);
+    let (cbs, stage_mask, waits, sigs) = (z(8), z(8), z(8), z(8));
+    w64(cbs, 0, cmd);
+    w32(stage_mask, 0, 0x400);
+    w64(waits, 0, rt.mem.read_u64(sem_acq));
+    w64(sigs, 0, rt.mem.read_u64(sem_done));
+    let si = z(72);
+    w32(si, 0, 4);
+    w32(si, 16, 1);
+    w64(si, 24, waits);
+    w64(si, 32, stage_mask);
+    w32(si, 40, 1);
+    w64(si, 48, cbs);
+    w32(si, 56, 1);
+    w64(si, 64, sigs);
+    assert_eq!(call(&rt, &mut r, "vkQueueSubmit", &[queue, 1, si, 0]) as u32, 0, "vkQueueSubmit");
+    let (scs, ids) = (z(8), z(8));
+    w64(scs, 0, sc);
+    w32(ids, 0, frame as u32);
+    let pi = z(64);
+    w32(pi, 0, 1000001001);
+    w32(pi, 16, 1);
+    w64(pi, 24, sigs);
+    w32(pi, 32, 1);
+    w64(pi, 40, scs);
+    w64(pi, 48, ids);
+    let pres = call(&rt, &mut r, "vkQueuePresentKHR", &[queue, pi]) as u32 as i32;
+    assert!(pres == 0 || pres == 1000001003, "vkQueuePresentKHR -> {pres}");
+    assert_eq!(call(&rt, &mut r, "vkQueueWaitIdle", &[queue]) as u32, 0);
+    call(&rt, &mut r, "vkDeviceWaitIdle", &[dev]);
+    call(&rt, &mut r, "vkDestroySwapchainKHR", &[dev, sc, 0]);
+    call(&rt, &mut r, "vkDestroyDevice", &[dev, 0]);
+    call(&rt, &mut r, "vkDestroySurfaceKHR", &[inst, surf, 0]);
+    call(&rt, &mut r, "vkDestroyInstance", &[inst, 0]);
+    call(&rt, &mut r, "XDestroyWindow", &[dpy, win]);
+}
+
+static INST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

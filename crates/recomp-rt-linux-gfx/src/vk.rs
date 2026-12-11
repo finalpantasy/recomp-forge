@@ -55,7 +55,9 @@ const INTERCEPTED: &[&str] = &[
 
 fn vk_get_proc_addr(rt: &Arc<Runtime>, r: &mut Regs) {
     let name = cstring(rt, r.arg(1));
-    let instance = r.arg(0) as usize;
+    // vkGetDeviceProcAddr: argument 0 is a device, never an instance
+    let device_query = r.arg(0) != 0 && INSTANCE.load(Ordering::Relaxed) != 0 && r.arg(0) as usize != INSTANCE.load(Ordering::Relaxed) && !name.starts_with("vkGetInstance");
+    let instance = if device_query { INSTANCE.load(Ordering::Relaxed) } else { r.arg(0) as usize };
     let ok = if INTERCEPTED.contains(&name.as_str()) {
         match name.as_str() {
             "vkCreateXlibSurfaceKHR" | "vkGetPhysicalDeviceXlibPresentationSupportKHR" => {
