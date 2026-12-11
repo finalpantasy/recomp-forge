@@ -29,7 +29,7 @@ translated output ships here.
 | See what a binary is and which tools apply | `recomp-sniff`, `recomp-coverage` | Any file |
 | Find every function and its control flow | `recomp-cfg` (or `recomp-export` from Ghidra / REA) | PE, ELF, NSO / NRO, raw code |
 | Recover C++ classes, vtables and inheritance | `recomp-rtti` | MSVC and Itanium RTTI: PE, ELF, Mach-O |
-| Name functions in a stripped binary | `recomp-sigs` (library signatures), `recomp-match` (names from another build), `recomp-tables` (registration tables) | x86, x86-64, AArch64 |
+| Name functions in a stripped binary | `recomp-names` (vtable slots, constructors and destructors, log and assert strings, import wrappers; named 48.7% of a stripped 161,000-function game in 3.4 s), `recomp-sigs` (library signatures), `recomp-match` (names from another build), `recomp-tables` (registration tables) | x86, x86-64, AArch64 |
 | Query calls, strings, constants and xrefs | `recomp-db`, or `recomp-mcp` from an AI agent | Any `program.json` |
 | Translate functions to C or Rust | `recomp-lift` | x86-64, AArch64 |
 | Build the whole game fast | `recomp-clift build` (Cranelift, seconds) or `recomp-build` (cached clang) | x86-64 |
@@ -202,6 +202,7 @@ What recomp-forge adds:
 | `recomp-rtti` | C++ classes, inheritance and vtables from MSVC and Itanium RTTI |
 | `recomp-tables` | Name / offset / type registration tables mined into struct layouts |
 | `recomp-db` | Cross-reference database (calls, data refs, strings, constants, vtables, imports) with a query CLI |
+| `recomp-names` | Names functions in a stripped binary from RTTI vtables, constructors and destructors, log and assert strings and import wrappers, each with a confidence and the evidence; JSON, CSV for Ghidra, or a symbol map |
 | `recomp-sigs` | Library signatures: name functions from SDK / CRT libraries you have |
 | `recomp-match` | Matches functions between two builds and carries names across |
 | `recomp-sniff` | Data-file sniffer: magic, entropy, pointer tables, repeated structs |
