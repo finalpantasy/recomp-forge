@@ -19,6 +19,7 @@ mod table;
 pub mod vk;
 pub mod win;
 pub mod x11;
+pub mod xrandr;
 
 #[cfg(test)]
 mod tests;
@@ -27,7 +28,7 @@ pub use recomp_rt_linux::{HostFn, Kind};
 
 /// Host function for an X11, GLX, GL or Vulkan import name.
 pub fn lookup(name: &str) -> Option<HostFn> {
-    x11::lookup(name).or_else(|| gl::lookup(name)).or_else(|| vk::lookup(name))
+    x11::lookup(name).or_else(|| xrandr::lookup(name)).or_else(|| gl::lookup(name)).or_else(|| vk::lookup(name))
 }
 
 /// Like [`lookup`], with the import kind: log-and-succeed X11 entries are `Stubbed`.

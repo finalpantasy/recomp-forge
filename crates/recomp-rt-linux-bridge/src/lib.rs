@@ -108,6 +108,15 @@ pub fn register(rt: &Arc<Runtime>, dll_dir: &Path) -> Report {
     });
     for n in 0..slots::N_THUNKS {
         let r = row(n);
+        if let Ok(skip) = std::env::var("RECOMP_BRIDGE_SKIP") {
+            let steam = r.dll == "steam_api64";
+            if (skip == "steam" && steam) || (skip == "fmod" && !steam) {
+                continue;
+            }
+        }
+        if std::env::var("RECOMP_BRIDGE_SKIPNAME").map_or(false, |s| s == r.name) {
+            continue;
+        }
         bind(rt, r.name, slots::THUNKS[n]);
         let lib = if r.dll == "steam_api64" {
             &mut rep.steam
@@ -298,6 +307,12 @@ fn translate_struct(rt: &Arc<Runtime>, g: u64, kind: StructKind) -> Option<Vec<u
             cb(&mut b, 160, CbKind::Plain, &mut put);
         }
         StructKind::BankInfo => {
+            // FMOD copies userdatalength bytes from userdata: hand it a host pointer when it has bytes.
+            let ud = get(&b, 8);
+            let ulen = if b.len() >= 20 { u32::from_le_bytes(b[16..20].try_into().unwrap()) } else { 0 };
+            if ud != 0 && ulen > 0 {
+                put(&mut b, 8, hp(rt, ud));
+            }
             cb(&mut b, 24, CbKind::FileOpen, &mut put);
             cb(&mut b, 32, CbKind::Plain, &mut put);
             cb(&mut b, 40, CbKind::FileRead, &mut put);

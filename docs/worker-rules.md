@@ -17,12 +17,10 @@
    ELF/PE/containers). Nothing downloaded.
 6. **Identity.** No personal names, emails or `C:\Users\...` paths in any file. Git commits use
    the repo-local identity already configured (`finalpantasy`); do not change git config.
-7. **Builds take a turn.** Run every cargo build/test as
-   `turn run --cpu 4 -- cargo <cmd> -p <your-crate>` with
-   `CARGO_TARGET_DIR=A:/dev/recomp-forge-targets/<your-crate>` (no sccache: it failed here).
-   Run it in the foreground with a 600000 ms tool timeout. If the tool call times out while
-   `turn` is still waiting, run the same command again (it keeps its place for 10 minutes).
-   Never `turn stop/release/set/enforce`. Prefer `cargo check` and `cargo test` (debug) while
+7. **Heavy builds.** Run every cargo build/test as
+   `spira-tool heavy -n <name> -t 580 --cpu -- cargo <cmd> -p <your-crate>` (BelowNormal,
+   10-minute cap) with `CARGO_TARGET_DIR=A:/dev/recomp-forge-targets/<your-crate>`
+   (no sccache: it failed here). Run it in the foreground with a 600000 ms tool timeout. Prefer `cargo check` and `cargo test` (debug) while
    iterating; run `cargo test --release -p <crate>` once at the end.
 8. **Processes.** Kill only processes you started, by PID (`taskkill /PID <pid> /T /F`).
    Never kill by name. Nothing over 10 minutes.

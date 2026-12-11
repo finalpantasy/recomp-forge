@@ -587,16 +587,28 @@ pub fn lookup(name: &str) -> Option<HostFn> {
             rt.mem.write_u64(r.arg(1) + 8, max);
             r.set_ret(0)
         },
-        "setrlimit" | "setrlimit64" | "setpriority" | "sched_setaffinity" | "pthread_setaffinity_np" => {
-            |_, r| r.set_ret(0)
-        }
+        "setrlimit" | "setrlimit64" | "setpriority" => |_, r| r.set_ret(0),
+        "sched_setaffinity" | "pthread_setaffinity_np" => |rt, r| {
+            // pthread_setaffinity_np(thread, size, mask) / sched_setaffinity(pid, size, mask): pin the calling
+            // host thread so CPUID (and the OS scheduler) see the chosen logical CPU, as on Linux.
+            let self_call = r.arg(0) == r.fs_base || r.arg(0) == 0;
+            if self_call {
+                let m = rt.mem.read_u64(r.arg(2));
+                if m != 0 {
+                    crate::stubs::pin_current_thread(m);
+                }
+            }
+            r.set_ret(0)
+        },
         "getpriority" => |_, r| r.set_ret(0),
         "sched_getaffinity" => |rt, r| {
             let n = r.arg(1).min(128);
-            let cpus = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+            let aff = crate::stubs::process_affinity();
             let mut m = vec![0u8; n as usize];
-            for c in 0..cpus.min(n * 8) {
-                m[(c / 8) as usize] |= 1 << (c % 8);
+            for c in 0..64u64.min(n * 8) {
+                if aff >> c & 1 == 1 {
+                    m[(c / 8) as usize] |= 1 << (c % 8);
+                }
             }
             rt.mem.write(r.arg(2), &m);
             r.set_ret(0)

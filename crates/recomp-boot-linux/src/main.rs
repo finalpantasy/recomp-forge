@@ -40,6 +40,9 @@ struct Args {
     /// Forward FMOD and Steam imports to the Windows DLLs in this directory
     #[arg(long)]
     bridge_dir: Option<PathBuf>,
+    /// Debug: set the Steam env but do not register the bridge
+    #[arg(long)]
+    bridge_env_only: bool,
     /// Map X11/GLX/GL imports to Win32/WGL (recomp-rt-linux-gfx)
     #[arg(long)]
     gfx: bool,
@@ -64,6 +67,7 @@ struct CRegs {
     x87: [u64; 8],
     x87_top: u64,
     x87_sw: u64,
+    ymmh: [[u64; 2]; 16],
 }
 
 #[repr(C)]
@@ -92,7 +96,7 @@ struct Globals {
     rt: Arc<Runtime>,
     call: CallFn,
     resume: ResumeFn,
-    jmps: Mutex<std::collections::HashMap<u64, [u64; 10]>>,
+    jmps: Mutex<std::collections::HashMap<u64, [u64; 30]>>,
     mem: *mut CMem,
     log: Mutex<std::fs::File>,
     trace: Mutex<VecDeque<String>>,
@@ -129,6 +133,7 @@ fn new_cregs(r: &Regs) -> CRegs {
         x87: [0; 8],
         x87_top: 0,
         x87_sw: 0,
+        ymmh: [[0; 2]; 16],
     }
 }
 
@@ -148,6 +153,7 @@ fn stop(why: &str, code: i32) -> ! {
     let g = g();
     drain_log();
     say(&format!("STOP: {why}"));
+    triage_lines();
     say(&format!("import calls so far: {}", g.calls.load(Ordering::Relaxed)));
     say("last import calls (oldest first):");
     for l in g.trace.lock().unwrap().iter() {
@@ -239,7 +245,7 @@ fn note(name: &str) {
     let g = g();
     let s = MAIN_START.load(Ordering::Relaxed);
     let c = g.calls.load(Ordering::Relaxed);
-    if s != 0 && c < s + 400 {
+    if s != 0 && c < s + 1500 {
         let _ = writeln!(g.log.lock().unwrap(), "call: {name}");
     }
     g.calls.fetch_add(1, Ordering::Relaxed);
@@ -267,23 +273,30 @@ extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64, c
         }
         Some(name) => {
             note(&name);
+            snap(unsafe { &*r });
             let c = unsafe { &mut *r };
             let mut regs = to_regs(c, fs);
             let env = regs.arg(0);
             if matches!(name.as_str(), "getenv" | "secure_getenv" | "fopen" | "fopen64" | "access" | "stat" | "stat64" | "__xstat" | "lstat" | "realpath" | "readlink" | "getcwd" | "getpwuid" | "getpwuid_r" | "mkdir" | "chdir" | "opendir" | "dlopen" | "open" | "open64") {
                 let a = if name.starts_with("__x") { regs.arg(1) } else { regs.arg(0) };
                 let s = g.rt.mem.cstr(a).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-                let _ = writeln!(g.log.lock().unwrap(), "arg: {name}({s:?})");
+                let _ = writeln!(g.log.lock().unwrap(), "arg: {name}({s:?}) fs={fs:#x}");
             }
             g.rt.invoke(&mut regs, target);
+            if matches!(name.as_str(), "pthread_self" | "gettid" | "pthread_equal" | "sched_getcpu" | "syscall" | "pthread_getspecific" | "pthread_setspecific" | "pthread_key_create" | "pthread_create") {
+                let _ = writeln!(g.log.lock().unwrap(), "tid: {name} a0={:#x} a1={:#x} ret={:#x} fs={:#x} host={:?}", env, regs.arg(1), regs.gpr[RAX], fs, std::thread::current().id());
+            }
             from_regs(c, &regs);
             if matches!(name.as_str(), "_setjmp" | "setjmp" | "__sigsetjmp" | "sigsetjmp" | "__setjmp") {
-                let mut b = [0u64; 10];
+                let mut b = [0u64; 30];
                 for i in 0..8 {
                     b[i] = unsafe { *ctx.add(i) };
                 }
                 b[8] = ctx as u64 + 64;
                 b[9] = unsafe { *ctx.add(8) };
+                for i in 0..20 {
+                    b[10 + i] = unsafe { *ctx.sub(21).add(i) }; // xmm6..15 saved below the register block
+                }
                 g.jmps.lock().unwrap().insert(env, b);
             }
             if let Some(to) = recomp_rt_linux::boot::take_longjmp() {
@@ -480,8 +493,12 @@ fn main() -> Result<()> {
         // a build not started by Steam is identified by environment (as a dev build would be)
         std::env::set_var("SteamAppId", "270880");
         std::env::set_var("SteamGameId", "270880");
-        let rep = recomp_rt_linux_bridge::register(&rt, d);
+        if a.bridge_env_only {
+            eprintln!("bridge: env only");
+        } else {
+            let rep = recomp_rt_linux_bridge::register(&rt, d);
         eprintln!("bridge: fmod mapped {} stubbed {}, steam mapped {} stubbed {}, dlls {:?}", rep.fmod.mapped, rep.fmod.stubbed.len(), rep.steam.mapped, rep.steam.stubbed.len(), rep.dlls);
+        }
     }
     let lib = unsafe { LoadLibraryA(format!("{}\0", a.lib.display()).as_ptr()) };
     if lib.is_null() {
@@ -621,4 +638,67 @@ fn main() -> Result<()> {
     })?;
     let _ = h.join();
     stop("loader thread ended", 1);
+}
+
+// ---- crash triage lines (parsed by recomp-triage) ------------------------------------------
+
+static SNAP: [AtomicU64; 17] = [const { AtomicU64::new(0) }; 17];
+
+/// Remember the guest registers at the latest import call (diagnostic; racy on purpose).
+fn snap(c: &CRegs) {
+    for i in 0..16 {
+        SNAP[i].store(c.gpr[i], Ordering::Relaxed);
+    }
+    SNAP[16].store(c.rip, Ordering::Relaxed);
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentProcess() -> isize;
+    fn K32EnumProcessModules(p: isize, m: *mut isize, cb: u32, need: *mut u32) -> i32;
+    fn K32GetModuleBaseNameA(p: isize, m: isize, name: *mut u8, n: u32) -> u32;
+    fn K32GetModuleInformation(p: isize, m: isize, info: *mut [u64; 3], cb: u32) -> i32;
+}
+
+fn triage_lines() {
+    let g = g();
+    let gp: Vec<u64> = (0..16).map(|i| SNAP[i].load(Ordering::Relaxed)).collect();
+    let ok = |a: u64| a >= 0x1000 && g.rt.mem.contains(a, 8);
+    let rd = |a: u64| if ok(a) { g.rt.mem.read_u64(a) } else { 0 };
+    let (rsp, rbp, rdi) = (gp[4], gp[5], gp[7]);
+    say("guest state is as of the last import call (the host crash point is not tracked)");
+    say(&format!("guest rip: {:#x}", rd(rsp)));
+    let names = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
+    let regs: Vec<String> = names.iter().zip(&gp).map(|(n, v)| format!("{n}={v:#x}")).collect();
+    say(&format!("guest regs: {}", regs.join(" ")));
+    let mut chain = vec![rd(rsp)];
+    let mut f = rbp;
+    for _ in 0..12 {
+        let ret = rd(f.wrapping_add(8));
+        if ret == 0 {
+            break;
+        }
+        chain.push(ret);
+        let nf = rd(f);
+        if nf <= f {
+            break;
+        }
+        f = nf;
+    }
+    say(&format!("guest chain: {}", chain.iter().map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(" ")));
+    say(&format!("guest this: ptr={rdi:#x} vtable={:#x}", rd(rdi)));
+    unsafe {
+        let p = GetCurrentProcess();
+        let mut mods = [0isize; 512];
+        let mut need = 0u32;
+        if K32EnumProcessModules(p, mods.as_mut_ptr(), std::mem::size_of_val(&mods) as u32, &mut need) != 0 {
+            for &m in mods.iter().take(need as usize / 8) {
+                let mut nm = [0u8; 260];
+                let n = K32GetModuleBaseNameA(p, m, nm.as_mut_ptr(), 260) as usize;
+                let mut info = [0u64; 3];
+                K32GetModuleInformation(p, m, &mut info, 24);
+                say(&format!("module: name={} base={:#x} size={:#x}", String::from_utf8_lossy(&nm[..n]), info[0], info[1]));
+            }
+        }
+    }
 }

@@ -405,7 +405,7 @@ pub fn lookup(name: &str) -> Option<HostFn> {
         "sysconf" => |_, r| {
             r.set_ret(match r.arg(0) {
                 30 => 4096,   // _SC_PAGESIZE
-                84 | 83 => 8, // _SC_NPROCESSORS_*
+                84 | 83 => crate::stubs::process_affinity().count_ones() as u64, // _SC_NPROCESSORS_*
                 2 => 100,     // _SC_CLK_TCK
                 _ => u64::MAX,
             })

@@ -1,0 +1,22 @@
+[package]
+name = "recomp-difftest"
+description = "Differential tester: lifted x86-64 (SysV) functions vs the original machine code in Unicorn, many functions per run"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+recomp-core.workspace = true
+recomp-lift = { path = "../recomp-lift" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+iced-x86.workspace = true
+rand.workspace = true
+libloading = "0.8"
+unicorn-engine = "2"
