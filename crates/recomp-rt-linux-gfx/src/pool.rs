@@ -53,10 +53,21 @@ pub fn pool_thunk<const N: usize>(rt: &Arc<Runtime>, r: &mut Regs) {
         e.target.store(t, Ordering::Relaxed);
     }
     let name = e.name.as_str();
-    if crate::gl::special(rt, r, name, t) {
-        return;
+    let _in_call = crate::cb::enter(rt, r);
+    if name.starts_with("vk") {
+        if crate::vk::special(rt, r, name, t) {
+            return;
+        }
+    } else {
+        crate::glmap::before(rt, name);
+        if crate::gl::special(rt, r, name, t) {
+            return;
+        }
     }
     let ret = forward(rt, r, t, e.sig);
+    if !name.starts_with("vk") {
+        crate::glmap::after(rt, name);
+    }
     r.set_ret(ret);
 }
 
