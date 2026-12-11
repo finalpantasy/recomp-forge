@@ -25,6 +25,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "recomp-hle", group: "translation", purpose: "Generate stub skeletons for PE imports, Switch symbols, Linux imports, Switch IPC.", when: "Listing what the OS or SDK layer must provide." },
     Tool { name: "recomp-build", group: "build", purpose: "Cached parallel clang build of lifted C into one library.", when: "Optimized (clang) build; rebuilds only changed units." },
     Tool { name: "recomp-clift", group: "build", purpose: "Cranelift backend: compile the IR straight to objects and link; no C.", when: "Fast whole-game build (about 18 s for 160k functions)." },
+    Tool { name: "recomp-boot-pe", group: "runtime", purpose: "Load and run a recompiled Windows x64 PE on Windows; imports bind to the host DLLs.", when: "Running the output for a Windows x64 PE guest." },
     Tool { name: "recomp-boot-linux", group: "runtime", purpose: "Load and run a recompiled Linux x86-64 ELF on Windows.", when: "Running the output for a Linux ELF guest." },
     Tool { name: "recomp-rt-linux", group: "runtime", purpose: "Guest memory, threads, libc, syscalls. Library used by boot-linux.", when: "Extending the Linux runtime." },
     Tool { name: "recomp-rt-linux-gfx", group: "runtime", purpose: "X11 to Win32, GLX to WGL, Vulkan forwarding. Library used by boot-linux.", when: "A guest needs a window or GL/Vulkan." },

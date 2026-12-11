@@ -67,15 +67,16 @@ pub fn plan(r: &Report) -> Plan {
             p.verdict = "recompile-pe".into();
             p.status = "coming".into();
             p.summary = format!(
-                "Windows {} PE. Analysis and lifting work today; the Windows runtime (recomp-boot-pe) is in progress, so the last step is not available yet.",
+                "Windows {} PE. recomp-boot-pe runs x86-64 PE guests on Windows (imports bind to the host DLLs); 32-bit PE has no runtime yet. Lift through C: recomp-clift build uses the System V register model, which is wrong for Win64 code.",
                 r.arch
             );
-            p.steps.push(step(format!("recomp-cfg {f} -o work/program.json --stats"), "find functions and CFGs"));
+            p.steps.push(step(format!("recomp-cfg {f} --scan-gaps -o work/program.json --stats"), "find functions and CFGs; add --manifest with jumptable lines for jumps recomp-boot-pe reports as unresolved"));
             p.steps.push(step(format!("recomp-coverage {f} --program work/program.json --json > work/coverage.json"), "which instructions the lifter cannot translate yet"));
             p.steps.push(step(format!("recomp-hle pe {f}"), "list the imports the runtime must provide"));
-            p.steps.push(step(format!("recomp-lift {f} work/program.json --shards 200 --stable-units -o work/c"), "lift to C units"));
-            p.steps.push(step("recomp-build work/c --cc clang --link work/build/lifted.dll".into(), "compile (cached, parallel)"));
-            p.steps.push(step("recomp-boot-pe (coming): load the DLL, bind imports, run".into(), "not released; track the claude/pe-boot branch"));
+            p.steps.push(step(format!("recomp-lift {f} --program work/program.json --shards 200 --stable-units -o work/c"), "lift to C units (Win64 register model for PE)"));
+            p.steps.push(step("recomp-build work/c --cc clang --extra-src crates/recomp-boot-pe/c/hooks.c --link work/build/lifted.dll".into(), "compile (cached, parallel) with the PE loader hooks"));
+            p.steps.push(step(format!("recomp-boot-pe run {f} --lib work/build/lifted.dll --log work/boot.log"), "run it (x86-64 only); --shot <png> captures the window"));
+            p.steps.push(step("recomp-triage crash work/boot.log --work work   (when it stops)".into(), "name the guest function behind a crash or hang"));
         }
         "elf64" if r.arch == "x86_64" => {
             p.verdict = "recompile-linux".into();
