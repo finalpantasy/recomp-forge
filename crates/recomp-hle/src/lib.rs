@@ -18,3 +18,5 @@ pub fn load_sigs(user: Option<&std::path::Path>) -> Result<Sigs> {
     }
     Ok(s)
 }
+pub mod lint;
+pub mod sigdb;
