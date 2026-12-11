@@ -1,0 +1,16 @@
+[package]
+name = "recomp-boot-pe"
+description = "Host loader for a whole-program recompiled Windows x64 PE: maps the image at its base, binds imports to the host's own DLLs, makes guest code pointers callable from host code, runs the lifted entry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "recomp-boot-pe"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
