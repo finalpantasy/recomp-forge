@@ -40,6 +40,9 @@ struct Args {
     /// Forward FMOD and Steam imports to the Windows DLLs in this directory
     #[arg(long)]
     bridge_dir: Option<PathBuf>,
+    /// Debug: set the Steam env but do not register the bridge
+    #[arg(long)]
+    bridge_env_only: bool,
     /// Map X11/GLX/GL imports to Win32/WGL (recomp-rt-linux-gfx)
     #[arg(long)]
     gfx: bool,
@@ -92,7 +95,7 @@ struct Globals {
     rt: Arc<Runtime>,
     call: CallFn,
     resume: ResumeFn,
-    jmps: Mutex<std::collections::HashMap<u64, [u64; 10]>>,
+    jmps: Mutex<std::collections::HashMap<u64, [u64; 30]>>,
     mem: *mut CMem,
     log: Mutex<std::fs::File>,
     trace: Mutex<VecDeque<String>>,
@@ -239,7 +242,7 @@ fn note(name: &str) {
     let g = g();
     let s = MAIN_START.load(Ordering::Relaxed);
     let c = g.calls.load(Ordering::Relaxed);
-    if s != 0 && c < s + 400 {
+    if s != 0 && c < s + 1500 {
         let _ = writeln!(g.log.lock().unwrap(), "call: {name}");
     }
     g.calls.fetch_add(1, Ordering::Relaxed);
@@ -278,12 +281,15 @@ extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64, c
             g.rt.invoke(&mut regs, target);
             from_regs(c, &regs);
             if matches!(name.as_str(), "_setjmp" | "setjmp" | "__sigsetjmp" | "sigsetjmp" | "__setjmp") {
-                let mut b = [0u64; 10];
+                let mut b = [0u64; 30];
                 for i in 0..8 {
                     b[i] = unsafe { *ctx.add(i) };
                 }
                 b[8] = ctx as u64 + 64;
                 b[9] = unsafe { *ctx.add(8) };
+                for i in 0..20 {
+                    b[10 + i] = unsafe { *ctx.sub(21).add(i) }; // xmm6..15 saved below the register block
+                }
                 g.jmps.lock().unwrap().insert(env, b);
             }
             if let Some(to) = recomp_rt_linux::boot::take_longjmp() {
@@ -480,8 +486,12 @@ fn main() -> Result<()> {
         // a build not started by Steam is identified by environment (as a dev build would be)
         std::env::set_var("SteamAppId", "270880");
         std::env::set_var("SteamGameId", "270880");
-        let rep = recomp_rt_linux_bridge::register(&rt, d);
+        if a.bridge_env_only {
+            eprintln!("bridge: env only");
+        } else {
+            let rep = recomp_rt_linux_bridge::register(&rt, d);
         eprintln!("bridge: fmod mapped {} stubbed {}, steam mapped {} stubbed {}, dlls {:?}", rep.fmod.mapped, rep.fmod.stubbed.len(), rep.steam.mapped, rep.steam.stubbed.len(), rep.dlls);
+        }
     }
     let lib = unsafe { LoadLibraryA(format!("{}\0", a.lib.display()).as_ptr()) };
     if lib.is_null() {

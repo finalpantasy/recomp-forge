@@ -52,11 +52,49 @@ pub fn dlopen(rt: &Arc<Runtime>, r: &mut Regs) {
 /// logging stub for GL/Vulkan/X11/FMOD/Steam names, 0 otherwise.
 pub fn dlsym(rt: &Arc<Runtime>, r: &mut Regs) {
     let name = rt.mem.cstr(r.arg(1)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    let (kind, _) = crate::resolve(&name);
+    let ext = rt.imports.read().unwrap().resolver.clone().and_then(|f| f(&name));
+    let kind = ext.map_or_else(|| crate::resolve(&name).0, |e| e.0);
     rt.log(format!("dlsym({name:?}) -> {kind:?}"));
     if kind == crate::Kind::Missing {
         r.set_ret(0);
     } else {
         r.set_ret(rt.import_addr(&name));
     }
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentThread() -> isize;
+    fn SetThreadAffinityMask(h: isize, mask: usize) -> usize;
+}
+
+/// Restrict the calling host thread to the logical CPUs in `mask` (first 64 only).
+pub fn pin_current_thread(mask: u64) {
+    #[cfg(windows)]
+    unsafe {
+        SetThreadAffinityMask(GetCurrentThread(), mask as usize);
+    }
+    #[cfg(not(windows))]
+    let _ = mask;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentProcess() -> isize;
+    fn GetProcessAffinityMask(h: isize, p: *mut usize, s: *mut usize) -> i32;
+}
+
+/// Logical CPUs this process may run on (bit i = CPU i, first 64), from the host affinity mask.
+pub fn process_affinity() -> u64 {
+    #[cfg(windows)]
+    unsafe {
+        let (mut p, mut s) = (0usize, 0usize);
+        if GetProcessAffinityMask(GetCurrentProcess(), &mut p, &mut s) != 0 && p != 0 {
+            return p as u64;
+        }
+    }
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get() as u32).min(64);
+    if n == 64 { u64::MAX } else { (1u64 << n) - 1 }
 }

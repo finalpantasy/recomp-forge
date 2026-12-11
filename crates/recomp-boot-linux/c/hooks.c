@@ -34,11 +34,16 @@ void rf_dispatch_c(GuestRegsX64 *r, GuestMem *m, uint64_t target, uint64_t *ctx)
 __asm__(
 ".text\n.globl rf_dispatch\nrf_dispatch:\n"
 " pushq %rbp\n pushq %rbx\n pushq %rdi\n pushq %rsi\n pushq %r12\n pushq %r13\n pushq %r14\n pushq %r15\n"
-" movq %rsp, %r9\n subq $40, %rsp\n callq rf_dispatch_c\n addq $40, %rsp\n"
+" movq %rsp, %r9\n subq $200, %rsp\n"
+" movups %xmm6, 32(%rsp)\n movups %xmm7, 48(%rsp)\n movups %xmm8, 64(%rsp)\n movups %xmm9, 80(%rsp)\n movups %xmm10, 96(%rsp)\n"
+" movups %xmm11, 112(%rsp)\n movups %xmm12, 128(%rsp)\n movups %xmm13, 144(%rsp)\n movups %xmm14, 160(%rsp)\n movups %xmm15, 176(%rsp)\n"
+" callq rf_dispatch_c\n addq $200, %rsp\n"
 " popq %r15\n popq %r14\n popq %r13\n popq %r12\n popq %rsi\n popq %rdi\n popq %rbx\n popq %rbp\n retq\n"
 ".globl rfb_resume_asm\nrfb_resume_asm:\n"
 " movq 0(%rcx),%r15\n movq 8(%rcx),%r14\n movq 16(%rcx),%r13\n movq 24(%rcx),%r12\n"
 " movq 32(%rcx),%rsi\n movq 40(%rcx),%rdi\n movq 48(%rcx),%rbx\n movq 56(%rcx),%rbp\n"
+" movups 80(%rcx),%xmm6\n movups 96(%rcx),%xmm7\n movups 112(%rcx),%xmm8\n movups 128(%rcx),%xmm9\n movups 144(%rcx),%xmm10\n"
+" movups 160(%rcx),%xmm11\n movups 176(%rcx),%xmm12\n movups 192(%rcx),%xmm13\n movups 208(%rcx),%xmm14\n movups 224(%rcx),%xmm15\n"
 " movq 72(%rcx),%rax\n movq 64(%rcx),%rsp\n addq $8,%rsp\n jmpq *%rax\n");
 void rfb_resume_asm(const uint64_t *blk);
 RF_EXPORT void rfb_resume(const uint64_t *blk) { rfb_resume_asm(blk); }
