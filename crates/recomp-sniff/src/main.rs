@@ -5,7 +5,10 @@ use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "recomp-sniff", about = "Format sniffer for unknown game data files")]
+#[command(
+    name = "recomp-sniff",
+    about = "Format sniffer for unknown game data files"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -61,25 +64,46 @@ fn num(s: &str) -> Result<u64> {
 fn sigs(p: &Option<PathBuf>) -> Result<SigTable> {
     let t = SigTable::builtin();
     match p {
-        Some(p) => t.with_toml(&std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?),
+        Some(p) => t.with_toml(
+            &std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?,
+        ),
         None => Ok(t),
     }
 }
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
-        Cmd::File { path, json, region, stride, window, min_string, max_strings, sigs: sp } => {
+        Cmd::File {
+            path,
+            json,
+            region,
+            stride,
+            window,
+            min_string,
+            max_strings,
+            sigs: sp,
+        } => {
             let table = sigs(&sp)?;
             let region = match region {
                 Some(r) => {
-                    let (a, b) = r.split_once("..").ok_or_else(|| anyhow!("region must be a..b"))?;
+                    let (a, b) = r
+                        .split_once("..")
+                        .ok_or_else(|| anyhow!("region must be a..b"))?;
                     Some((num(a)?, num(b)?))
                 }
                 None => None,
             };
-            let f = std::fs::File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+            let f = std::fs::File::open(&path)
+                .with_context(|| format!("opening {}", path.display()))?;
             let len = f.metadata()?.len();
-            let o = Options { window, min_string, max_strings, region, stride, ..Options::default() };
+            let o = Options {
+                window,
+                min_string,
+                max_strings,
+                region,
+                stride,
+                ..Options::default()
+            };
             let rep = if len == 0 {
                 sniff(&[], &path.to_string_lossy(), &o, &table)
             } else {
@@ -87,27 +111,53 @@ fn main() -> Result<()> {
                 let m = unsafe { memmap2::Mmap::map(&f)? };
                 sniff(&m, &path.to_string_lossy(), &o, &table)
             };
-            eprint!("{}", rep.summary());
+            // Text goes to stdout; with --json it moves to stderr so stdout stays valid JSON.
+            let mut w = text_out(json);
+            write!(w, "{}", rep.summary())?;
             if let Some(st) = &rep.structure {
-                eprintln!("{}", st.rust);
+                writeln!(w, "{}", st.rust)?;
             }
             if json {
                 println!("{}", serde_json::to_string_pretty(&rep)?);
             }
         }
-        Cmd::Dir { path, json, sigs: sp } => {
+        Cmd::Dir {
+            path,
+            json,
+            sigs: sp,
+        } => {
             let rep = dir::scan(&path, &sigs(&sp)?)?;
-            eprintln!("{}: {} files, {} bytes, {:.2}s, {:.0} MB/s", rep.root, rep.files, rep.bytes, rep.seconds, rep.mb_per_s);
-            eprintln!("entropy buckets (bytes): {:?}", rep.entropy_buckets);
+            let mut w = text_out(json);
+            writeln!(
+                w,
+                "{}: {} files, {} bytes, {:.2}s, {:.0} MB/s",
+                rep.root, rep.files, rep.bytes, rep.seconds, rep.mb_per_s
+            )?;
+            writeln!(w, "entropy buckets (bytes): {:?}", rep.entropy_buckets)?;
             for (e, s) in &rep.by_extension {
-                eprintln!("  ext .{:<10} {:>7} files {:>14} bytes", e, s.files, s.bytes);
+                writeln!(
+                    w,
+                    "  ext .{:<10} {:>7} files {:>14} bytes",
+                    e, s.files, s.bytes
+                )?;
             }
             for g in &rep.groups {
-                eprintln!("  {:<24} {:>6} files {:>14} bytes ext {:?}", g.key, g.count, g.total_bytes, g.extensions);
+                writeln!(
+                    w,
+                    "  {:<24} {:>6} files {:>14} bytes ext {:?}",
+                    g.key, g.count, g.total_bytes, g.extensions
+                )?;
             }
-            eprintln!("unrecognized, ranked by bytes:");
+            writeln!(w, "unrecognized, ranked by bytes:")?;
             for g in &rep.unrecognized {
-                eprintln!("  {:<14} {:>6} files {:>14} bytes e.g. {}", g.key, g.count, g.total_bytes, g.examples.first().map(String::as_str).unwrap_or(""));
+                writeln!(
+                    w,
+                    "  {:<14} {:>6} files {:>14} bytes e.g. {}",
+                    g.key,
+                    g.count,
+                    g.total_bytes,
+                    g.examples.first().map(String::as_str).unwrap_or("")
+                )?;
             }
             if json {
                 println!("{}", serde_json::to_string_pretty(&rep)?);
@@ -152,4 +202,13 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Where the human-readable report goes: stdout, or stderr when stdout carries JSON.
+fn text_out(json: bool) -> Box<dyn Write> {
+    if json {
+        Box::new(std::io::stderr())
+    } else {
+        Box::new(std::io::stdout())
+    }
 }

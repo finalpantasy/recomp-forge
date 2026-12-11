@@ -77,24 +77,44 @@ const CLASSES: [&str; 4] = ["constant", "structured", "dense", "high"];
 const WINDOW: usize = 4096;
 
 fn class_index(h: f32) -> usize {
-    CLASSES.iter().position(|c| *c == crate::entropy::classify(h)).unwrap_or(0)
+    CLASSES
+        .iter()
+        .position(|c| *c == crate::entropy::classify(h))
+        .unwrap_or(0)
 }
 
 fn inspect(f: &Path, sigs: &SigTable) -> FileInfo {
-    let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let mut info = FileInfo { path: f.to_path_buf(), size: 0, header: [0; 32], magic: None, ext, ent: [0; 4] };
-    let Ok(fh) = std::fs::File::open(f) else { return info };
+    let ext = f
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let mut info = FileInfo {
+        path: f.to_path_buf(),
+        size: 0,
+        header: [0; 32],
+        magic: None,
+        ext,
+        ent: [0; 4],
+    };
+    let Ok(fh) = std::fs::File::open(f) else {
+        return info;
+    };
     let size = fh.metadata().map(|m| m.len()).unwrap_or(0);
     info.size = size;
     if size == 0 {
         return info;
     }
     // SAFETY: read-only map; a file truncated underneath us is outside this tool's contract.
-    let Ok(map) = (unsafe { memmap2::Mmap::map(&fh) }) else { return info };
+    let Ok(map) = (unsafe { memmap2::Mmap::map(&fh) }) else {
+        return info;
+    };
     let d: &[u8] = &map;
     let n = d.len().min(32);
     info.header[..n].copy_from_slice(&d[..n]);
-    info.magic = sigs.detect_at_start(&d[..d.len().min(1 << 16)]).first().map(|m| m.name.clone());
+    info.magic = sigs
+        .detect_at_start(&d[..d.len().min(1 << 16)])
+        .first()
+        .map(|m| m.name.clone());
     for w in d.chunks(WINDOW) {
         info.ent[class_index(crate::entropy::shannon(w))] += w.len() as u64;
     }
@@ -106,7 +126,10 @@ pub fn scan(root: &Path, sigs: &SigTable) -> Result<DirReport> {
     let mut files = Vec::new();
     walk(root, &mut files);
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let nthreads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16);
+    let nthreads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(16);
     let mut infos: Vec<FileInfo> = Vec::with_capacity(files.len());
     std::thread::scope(|s| {
         let hs: Vec<_> = (0..nthreads)
@@ -122,7 +145,10 @@ pub fn scan(root: &Path, sigs: &SigTable) -> Result<DirReport> {
                 })
             })
             .collect();
-        let mut all: Vec<(usize, FileInfo)> = hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect();
+        let mut all: Vec<(usize, FileInfo)> = hs
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect();
         all.sort_by_key(|(i, _)| *i);
         infos.extend(all.into_iter().map(|(_, f)| f));
     });
@@ -148,13 +174,21 @@ pub fn scan(root: &Path, sigs: &SigTable) -> Result<DirReport> {
             (String::new(), None)
         };
         let idx = if key.is_empty() {
-            groups.iter().position(|g| g.magic.is_none() && g.key.starts_with("hdr:") && similar(&g.header, &h))
+            groups.iter().position(|g| {
+                g.magic.is_none() && g.key.starts_with("hdr:") && similar(&g.header, &h)
+            })
         } else {
             groups.iter().position(|g| g.key == key)
         };
         let gi = idx.unwrap_or_else(|| {
             let key = if key.is_empty() {
-                format!("hdr:{}", h[..4].iter().map(|b| format!("{b:02x}")).collect::<String>())
+                format!(
+                    "hdr:{}",
+                    h[..4]
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>()
+                )
             } else {
                 key
             };
@@ -182,11 +216,25 @@ pub fn scan(root: &Path, sigs: &SigTable) -> Result<DirReport> {
             *g.entropy_bytes.entry(CLASSES[k].to_string()).or_insert(0) += fi.ent[k];
         }
         if g.examples.len() < 3 {
-            g.examples.push(fi.path.strip_prefix(root).unwrap_or(&fi.path).to_string_lossy().replace('\\', "/"));
+            g.examples.push(
+                fi.path
+                    .strip_prefix(root)
+                    .unwrap_or(&fi.path)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
         }
     }
-    groups.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes).then(b.count.cmp(&a.count)));
-    let unrecognized: Vec<Group> = groups.iter().filter(|g| g.magic.is_none() && g.key.starts_with("hdr:")).cloned().collect();
+    groups.sort_by(|a, b| {
+        b.total_bytes
+            .cmp(&a.total_bytes)
+            .then(b.count.cmp(&a.count))
+    });
+    let unrecognized: Vec<Group> = groups
+        .iter()
+        .filter(|g| g.magic.is_none() && g.key.starts_with("hdr:"))
+        .cloned()
+        .collect();
     let secs = t0.elapsed().as_secs_f64();
     Ok(DirReport {
         root: root.to_string_lossy().into_owned(),
@@ -194,7 +242,11 @@ pub fn scan(root: &Path, sigs: &SigTable) -> Result<DirReport> {
         bytes: total,
         seconds: secs,
         mb_per_s: total as f64 / 1e6 / secs.max(1e-9),
-        entropy_buckets: CLASSES.iter().zip(buckets).map(|(c, b)| (c.to_string(), b)).collect(),
+        entropy_buckets: CLASSES
+            .iter()
+            .zip(buckets)
+            .map(|(c, b)| (c.to_string(), b))
+            .collect(),
         by_extension: by_ext,
         groups,
         unrecognized,

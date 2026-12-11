@@ -59,7 +59,10 @@ pub fn compute(d: &[u8], start: usize, end: usize, window: usize) -> EntropyRepo
     let region = &d[start..end];
     let chunks: Vec<&[u8]> = region.chunks(window).collect();
     let mut values = vec![0f32; chunks.len()];
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(8);
     if chunks.len() > 256 && threads > 1 {
         let per = chunks.len().div_ceil(threads);
         std::thread::scope(|s| {
@@ -91,7 +94,12 @@ pub fn compute(d: &[u8], start: usize, end: usize, window: usize) -> EntropyRepo
                 t.1 += 1;
             }
             _ => {
-                runs.push(EntropyRun { start: s, end: e, class: class.into(), mean: 0.0 });
+                runs.push(EntropyRun {
+                    start: s,
+                    end: e,
+                    class: class.into(),
+                    mean: 0.0,
+                });
                 sums.push((h as f64, 1));
             }
         }
@@ -104,7 +112,11 @@ pub fn compute(d: &[u8], start: usize, end: usize, window: usize) -> EntropyRepo
         windows: values.len(),
         sparkline: sparkline(&values, 100),
         runs,
-        values: if values.len() <= 4096 { values } else { Vec::new() },
+        values: if values.len() <= 4096 {
+            values
+        } else {
+            Vec::new()
+        },
         region_start: start as u64,
     }
 }

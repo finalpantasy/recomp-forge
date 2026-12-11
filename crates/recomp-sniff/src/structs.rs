@@ -28,7 +28,15 @@ pub struct StructReport {
 }
 
 fn log2_table(n: usize) -> Vec<f64> {
-    (0..=n).map(|c| if c == 0 { 0.0 } else { (c as f64) * (c as f64).log2() }).collect()
+    (0..=n)
+        .map(|c| {
+            if c == 0 {
+                0.0
+            } else {
+                (c as f64) * (c as f64).log2()
+            }
+        })
+        .collect()
 }
 
 pub fn column_score(sample: &[u8], s: usize) -> f32 {
@@ -123,15 +131,27 @@ pub fn type_columns(d: &[u8], lo: usize, rows: usize, s: usize) -> Vec<Column> {
                 .iter()
                 .filter(|&&v| v >= 0x40 && (v as u64) < flen && looks_string(d, v as usize))
                 .count();
-            if str_hits as f32 >= 0.95 * nonzero.len() as f32 && nonzero.iter().all(|&v| v >= 0x40) {
+            if str_hits as f32 >= 0.95 * nonzero.len() as f32 && nonzero.iter().all(|&v| v >= 0x40)
+            {
                 ("string_offset", format!("{distinct} distinct targets"))
-            } else if best_d != 0 && best_d.abs() <= 65536 && best_n as f32 >= 0.9 * diffs.len() as f32 {
+            } else if best_d != 0
+                && best_d.abs() <= 65536
+                && best_n as f32 >= 0.9 * diffs.len() as f32
+            {
                 ("counter", format!("step {best_d}, first {}", vals[0]))
             } else if nf as f32 >= 0.9 * nonzero.len() as f32 && nonzero.len() * 2 >= rows {
-                let mn = vals.iter().map(|&v| f32::from_bits(v)).fold(f32::MAX, f32::min);
-                let mx = vals.iter().map(|&v| f32::from_bits(v)).fold(f32::MIN, f32::max);
+                let mn = vals
+                    .iter()
+                    .map(|&v| f32::from_bits(v))
+                    .fold(f32::MAX, f32::min);
+                let mx = vals
+                    .iter()
+                    .map(|&v| f32::from_bits(v))
+                    .fold(f32::MIN, f32::max);
                 ("float32", format!("range {mn:.4} .. {mx:.4}"))
-            } else if str_hits as f32 >= 0.95 * nonzero.len() as f32 && nonzero.iter().all(|&v| v >= 0x40) {
+            } else if str_hits as f32 >= 0.95 * nonzero.len() as f32
+                && nonzero.iter().all(|&v| v >= 0x40)
+            {
                 ("string_offset", format!("{distinct} distinct targets"))
             } else if distinct <= 16 {
                 ("enum", format!("{distinct} values, max {max_nz}"))
@@ -141,10 +161,20 @@ pub fn type_columns(d: &[u8], lo: usize, rows: usize, s: usize) -> Vec<Column> {
                 ("unknown", format!("{distinct} distinct"))
             }
         };
-        cols.push(Column { offset: w * 4, size: 4, kind: kind.into(), detail });
+        cols.push(Column {
+            offset: w * 4,
+            size: 4,
+            kind: kind.into(),
+            detail,
+        });
     }
     if s % 4 != 0 {
-        cols.push(Column { offset: words * 4, size: s % 4, kind: "unknown".into(), detail: "tail bytes".into() });
+        cols.push(Column {
+            offset: words * 4,
+            size: s % 4,
+            kind: "unknown".into(),
+            detail: "tail bytes".into(),
+        });
     }
     // Merge consecutive padding.
     let mut merged: Vec<Column> = Vec::new();
@@ -169,10 +199,19 @@ pub fn emit_rust(cols: &[Column], stride: usize) -> String {
             (k, 4) => ("u32".into(), format!("{}_{:02x}", k, c.offset)),
             (k, n) => (format!("[u8; {n}]"), format!("{}_{:02x}", k, c.offset)),
         };
-        let detail = if c.detail.is_empty() { String::new() } else { format!(": {}", c.detail) };
-        out.push_str(&format!("    /// +0x{:02x} {}{}\n    pub {}: {},\n", c.offset, c.kind, detail, name, ty));
+        let detail = if c.detail.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", c.detail)
+        };
+        out.push_str(&format!(
+            "    /// +0x{:02x} {}{}\n    pub {}: {},\n",
+            c.offset, c.kind, detail, name, ty
+        ));
     }
-    out.push_str(&format!("}}\nconst _: () = assert!(std::mem::size_of::<Record>() == {stride});\n"));
+    out.push_str(&format!(
+        "}}\nconst _: () = assert!(std::mem::size_of::<Record>() == {stride});\n"
+    ));
     out
 }
 
@@ -199,7 +238,13 @@ const WIN: usize = 8192;
 
 /// With `explicit` the region starts on a record boundary. Otherwise the best periodic window is
 /// found and grown row by row; its start is only accurate to within one stride.
-pub fn infer(d: &[u8], start: usize, end: usize, stride: Option<usize>, explicit: bool) -> Option<StructReport> {
+pub fn infer(
+    d: &[u8],
+    start: usize,
+    end: usize,
+    stride: Option<usize>,
+    explicit: bool,
+) -> Option<StructReport> {
     let end = end.min(d.len());
     if explicit {
         let sample = &d[start..end.min(start + (1 << 20))];
@@ -216,7 +261,11 @@ pub fn infer(d: &[u8], start: usize, end: usize, stride: Option<usize>, explicit
         let step_max = (end - start - WIN) / 63;
         let step = step_max.max(WIN / 2) / 4096 * 4096;
         let step = step.max(4096);
-        (0..).map(|i| start + i * step).take_while(|&o| o + WIN <= end).take(64).collect()
+        (0..)
+            .map(|i| start + i * step)
+            .take_while(|&o| o + WIN <= end)
+            .take(64)
+            .collect()
     };
     let mut best: Option<(usize, usize, f32)> = None;
     for &w in &wins {
@@ -246,7 +295,9 @@ pub fn infer(d: &[u8], start: usize, end: usize, stride: Option<usize>, explicit
         }
     }
     let row_ok = |o: usize| -> bool {
-        let hit = (0..s).filter(|&c| seen[c][d[o + c] as usize / 64] >> (d[o + c] % 64) & 1 == 1).count();
+        let hit = (0..s)
+            .filter(|&c| seen[c][d[o + c] as usize / 64] >> (d[o + c] % 64) & 1 == 1)
+            .count();
         hit as f32 >= 0.85 * s as f32
     };
     let mut lo = w;

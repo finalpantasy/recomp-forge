@@ -49,15 +49,39 @@ pub struct SigTable {
 // (name, magic, offset, embedded, note)
 type Row = (&'static str, &'static [u8], usize, bool, &'static str);
 const BUILTIN: &[Row] = &[
-    ("zlib", &[0x78, 0x01], 0, true, "deflate stream, no/low compression"),
+    (
+        "zlib",
+        &[0x78, 0x01],
+        0,
+        true,
+        "deflate stream, no/low compression",
+    ),
     ("zlib", &[0x78, 0x5E], 0, true, "deflate stream, fast"),
     ("zlib", &[0x78, 0x9C], 0, true, "deflate stream, default"),
     ("zlib", &[0x78, 0xDA], 0, true, "deflate stream, best"),
     ("gzip", &[0x1F, 0x8B, 0x08], 0, true, ""),
-    ("zstd", &[0x28, 0xB5, 0x2F, 0xFD], 0, true, "Zstandard frame"),
+    (
+        "zstd",
+        &[0x28, 0xB5, 0x2F, 0xFD],
+        0,
+        true,
+        "Zstandard frame",
+    ),
     ("lz4-frame", &[0x04, 0x22, 0x4D, 0x18], 0, true, "LZ4 frame"),
-    ("Yaz0", b"Yaz0", 0, true, "big-endian u32 decompressed size follows"),
-    ("Yay0", b"Yay0", 0, true, "big-endian sizes and offsets follow"),
+    (
+        "Yaz0",
+        b"Yaz0",
+        0,
+        true,
+        "big-endian u32 decompressed size follows",
+    ),
+    (
+        "Yay0",
+        b"Yay0",
+        0,
+        true,
+        "big-endian sizes and offsets follow",
+    ),
     ("SARC", b"SARC", 0, true, "Nintendo archive"),
     ("BNTX", b"BNTX", 0, true, "Switch texture container"),
     ("BFRES", b"FRES", 0, true, "Switch resource container"),
@@ -68,17 +92,71 @@ const BUILTIN: &[Row] = &[
     ("OGG", b"OggS", 0, true, "Ogg page"),
     ("Opus", b"OpusHead", 0, true, "Opus stream header"),
     ("DDS", b"DDS ", 0, true, "DirectDraw Surface"),
-    ("PNG", &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], 0, true, ""),
-    ("KTX", &[0xAB, 0x4B, 0x54, 0x58, 0x20, 0x31, 0x31, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A], 0, true, "KTX 1.1"),
-    ("KTX2", &[0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A], 0, true, "KTX 2.0"),
-    ("ASTC", &[0x13, 0xAB, 0xA1, 0x5C], 0, true, "ASTC file header"),
+    (
+        "PNG",
+        &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
+        0,
+        true,
+        "",
+    ),
+    (
+        "KTX",
+        &[
+            0xAB, 0x4B, 0x54, 0x58, 0x20, 0x31, 0x31, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
+        ],
+        0,
+        true,
+        "KTX 1.1",
+    ),
+    (
+        "KTX2",
+        &[
+            0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
+        ],
+        0,
+        true,
+        "KTX 2.0",
+    ),
+    (
+        "ASTC",
+        &[0x13, 0xAB, 0xA1, 0x5C],
+        0,
+        true,
+        "ASTC file header",
+    ),
     ("PCK", b"GDPC", 0, true, "Godot pack"),
     ("PAK", b"PACK", 0, true, "Quake-style pack"),
-    ("ZIP", &[0x50, 0x4B, 0x03, 0x04], 0, true, "also PK-based paks"),
+    (
+        "ZIP",
+        &[0x50, 0x4B, 0x03, 0x04],
+        0,
+        true,
+        "also PK-based paks",
+    ),
     ("7z", &[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C], 0, true, ""),
     ("JPEG", &[0xFF, 0xD8, 0xFF], 0, true, ""),
+    (
+        "ar",
+        b"!<arch>\n",
+        0,
+        true,
+        "Unix ar archive (.a, .lib, .rlib)",
+    ),
+    (
+        "MSF",
+        b"Microsoft C/C++ MSF 7.00\r\n",
+        0,
+        true,
+        "PDB (MSF 7.00)",
+    ),
     ("ELF", &[0x7F, 0x45, 0x4C, 0x46], 0, true, ""),
-    ("PE", b"MZ", 0, false, "DOS header, validated through e_lfanew"),
+    (
+        "PE",
+        b"MZ",
+        0,
+        false,
+        "DOS header, validated through e_lfanew",
+    ),
     ("NSO", b"NSO0", 0, true, "Switch executable"),
     ("NRO", b"NRO0", 0x10, false, "Switch homebrew module"),
     ("PFS0", b"PFS0", 0, true, "Switch partition filesystem"),
@@ -159,7 +237,10 @@ impl SigTable {
         for s in f.sig {
             let magic = match (&s.hex, &s.ascii) {
                 (Some(h), _) => {
-                    let clean: String = h.chars().filter(|c| !c.is_whitespace() && *c != '_').collect();
+                    let clean: String = h
+                        .chars()
+                        .filter(|c| !c.is_whitespace() && *c != '_')
+                        .collect();
                     if clean.len() % 2 != 0 || clean.is_empty() {
                         return Err(anyhow!("bad hex in signature {}", s.name));
                     }
@@ -201,7 +282,14 @@ impl SigTable {
     }
 
     /// Embedded candidates at `align`-aligned offsets in `[start, end)`, excluding offset 0.
-    pub fn scan(&self, d: &[u8], start: usize, end: usize, align: usize, limit: usize) -> Vec<MagicHit> {
+    pub fn scan(
+        &self,
+        d: &[u8],
+        start: usize,
+        end: usize,
+        align: usize,
+        limit: usize,
+    ) -> Vec<MagicHit> {
         let align = align.max(1);
         let end = end.min(d.len());
         let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); 256];

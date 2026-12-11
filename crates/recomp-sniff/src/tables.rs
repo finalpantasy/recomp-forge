@@ -26,10 +26,18 @@ const MAXRUN: usize = 1 << 22;
 fn rd(c: &[u8], w: usize, be: bool) -> u64 {
     if w == 4 {
         let a = [c[0], c[1], c[2], c[3]];
-        (if be { u32::from_be_bytes(a) } else { u32::from_le_bytes(a) }) as u64
+        (if be {
+            u32::from_be_bytes(a)
+        } else {
+            u32::from_le_bytes(a)
+        }) as u64
     } else {
         let a = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
-        if be { u64::from_be_bytes(a) } else { u64::from_le_bytes(a) }
+        if be {
+            u64::from_be_bytes(a)
+        } else {
+            u64::from_le_bytes(a)
+        }
     }
 }
 
@@ -49,7 +57,11 @@ fn pow2_align(g: u64) -> u64 {
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
-    if b == 0 { a } else { gcd(b, a % b) }
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
 }
 
 struct Raw {
@@ -62,7 +74,10 @@ fn scan_combo(s: &[u8], w: usize, be: bool, min_len: usize) -> Vec<Raw> {
     let (mut rs, mut len, mut good, mut prev, mut outl) = (0usize, 0usize, 0usize, 0u64, 0usize);
     let mut flush = |rs: usize, good: usize, runs: &mut Vec<Raw>| {
         if good >= min_len {
-            runs.push(Raw { first_idx: rs, len: good });
+            runs.push(Raw {
+                first_idx: rs,
+                len: good,
+            });
         }
     };
     for (i, c) in s.chunks_exact(w).enumerate() {
@@ -97,7 +112,14 @@ fn scan_combo(s: &[u8], w: usize, be: bool, min_len: usize) -> Vec<Raw> {
     runs
 }
 
-fn evaluate(d: &[u8], abs_start: usize, w: usize, be: bool, count: usize, min_len: usize) -> Option<TableHit> {
+fn evaluate(
+    d: &[u8],
+    abs_start: usize,
+    w: usize,
+    be: bool,
+    count: usize,
+    min_len: usize,
+) -> Option<TableHit> {
     let count = count.min(MAXRUN);
     let mut vals: Vec<u64> = (0..count)
         .map(|i| rd(&d[abs_start + i * w..abs_start + (i + 1) * w], w, be))
@@ -157,7 +179,10 @@ fn evaluate(d: &[u8], abs_start: usize, w: usize, be: bool, count: usize, min_le
         if (in_range as f32) / (n as f32) < 0.95 {
             continue;
         }
-        let sf = sample.iter().filter(|&&v| str_at(d, (v as i128 + add as i128) as i64)).count() as f32
+        let sf = sample
+            .iter()
+            .filter(|&&v| str_at(d, (v as i128 + add as i128) as i64))
+            .count() as f32
             / sample.len() as f32;
         if best.map_or(true, |b| sf > b.0 + 1e-6) {
             best = Some((sf, name, add));
@@ -173,7 +198,10 @@ fn evaluate(d: &[u8], abs_start: usize, w: usize, be: bool, count: usize, min_le
     let g = targets.iter().fold(0u64, |a, &t| gcd(a, t as u64));
     let align = pow2_align(g);
     let diffs: Vec<i64> = targets.windows(2).map(|p| p[1] - p[0]).collect();
-    let uniform = diffs.first().filter(|&&f| f > 0 && diffs.iter().all(|&x| x == f)).map(|&f| f as u64);
+    let uniform = diffs
+        .first()
+        .filter(|&&f| f > 0 && diffs.iter().all(|&x| x == f))
+        .map(|&f| f as u64);
     let desc = if sf >= 0.5 {
         format!("strings ({:.0}%)", sf * 100.0)
     } else if let Some(s) = uniform {

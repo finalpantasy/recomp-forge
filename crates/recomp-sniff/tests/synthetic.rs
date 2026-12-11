@@ -29,7 +29,18 @@ fn build() -> Fixture {
     let mut x = 0x1234_5678_9abc_def1u64;
     let mut d = vec![0u8; 0x6000];
     d[..4].copy_from_slice(b"TSTF");
-    for (i, v) in [1u32, TABLE_AT as u32, 16, POOL as u32, REC as u32, ROWS as u32, 64].iter().enumerate() {
+    for (i, v) in [
+        1u32,
+        TABLE_AT as u32,
+        16,
+        POOL as u32,
+        REC as u32,
+        ROWS as u32,
+        64,
+    ]
+    .iter()
+    .enumerate()
+    {
         put32(&mut d, 4 + i * 4, *v);
     }
     // String pool and the offset table (relative to the pool start).
@@ -56,7 +67,7 @@ fn build() -> Fixture {
         d[o + 32..o + 36].copy_from_slice(&(1.0f32 + (i % 4) as f32 * 0.125).to_le_bytes());
         put32(&mut d, o + 36, (i % 3 + 1) as u32); // enum
         put32(&mut d, o + 40, (i * 4 + 7) as u32); // counter, step 4
-        // 44..64 padding
+                                                   // 44..64 padding
     }
     // Embedded PNG header (signature + IHDR).
     let png: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -92,8 +103,20 @@ fn magic_embedded_and_user_sig() {
     let r = sniff(&f.data, "synthetic", &Options::default(), &user_sigs());
     assert_eq!(r.magic.len(), 1);
     assert_eq!(r.magic[0].name, "TESTFMT");
-    assert!(r.embedded.iter().any(|m| m.name == "PNG" && m.offset == PNG_AT as u64), "{:?}", r.embedded);
-    assert!(r.embedded.iter().any(|m| m.name == "zlib" && m.offset == ZLIB_AT as u64), "{:?}", r.embedded);
+    assert!(
+        r.embedded
+            .iter()
+            .any(|m| m.name == "PNG" && m.offset == PNG_AT as u64),
+        "{:?}",
+        r.embedded
+    );
+    assert!(
+        r.embedded
+            .iter()
+            .any(|m| m.name == "zlib" && m.offset == ZLIB_AT as u64),
+        "{:?}",
+        r.embedded
+    );
 }
 
 #[test]
@@ -131,7 +154,11 @@ fn entropy_regions() {
     for off in (ZLIB_AT..zend).step_by(4096) {
         assert_eq!(class_at(off), "high", "zlib window at {off:#x}");
     }
-    let run = e.runs.iter().find(|r| r.class == "high" && r.start == RAND_AT as u64).expect("high run");
+    let run = e
+        .runs
+        .iter()
+        .find(|r| r.class == "high" && r.start == RAND_AT as u64)
+        .expect("high run");
     assert!(run.end >= zend as u64);
 }
 
@@ -139,24 +166,38 @@ fn entropy_regions() {
 fn offset_table_base() {
     let f = build();
     let r = sniff(&f.data, "synthetic", &Options::default(), &user_sigs());
-    let t = r.tables.iter().find(|t| t.offset == TABLE_AT as u64).unwrap_or_else(|| panic!("{:#?}", r.tables));
+    let t = r
+        .tables
+        .iter()
+        .find(|t| t.offset == TABLE_AT as u64)
+        .unwrap_or_else(|| panic!("{:#?}", r.tables));
     assert_eq!((t.width, t.endian, t.count), (4, "le", 16));
     assert_eq!(t.base, "after_table_string_pool");
     assert_eq!(t.base_value, POOL as i64);
     assert!(t.target_strings_frac > 0.9);
     assert!(t.target_desc.starts_with("strings"));
-    assert!(r.strings.iter().any(|s| s.offset == POOL as u64 && s.text.starts_with("mesh_000")));
+    assert!(r
+        .strings
+        .iter()
+        .any(|s| s.offset == POOL as u64 && s.text.starts_with("mesh_000")));
 }
 
 #[test]
 fn stride_and_columns_explicit_region() {
     let f = build();
-    let o = Options { region: Some((REC as u64, (REC + ROWS * 64) as u64)), ..Options::default() };
+    let o = Options {
+        region: Some((REC as u64, (REC + ROWS * 64) as u64)),
+        ..Options::default()
+    };
     let r = sniff(&f.data, "synthetic", &o, &user_sigs());
     let st = r.structure.expect("structure");
     assert_eq!(st.stride, 64);
     assert_eq!(st.rows, ROWS);
-    let kinds: Vec<(usize, &str)> = st.columns.iter().map(|c| (c.offset, c.kind.as_str())).collect();
+    let kinds: Vec<(usize, &str)> = st
+        .columns
+        .iter()
+        .map(|c| (c.offset, c.kind.as_str()))
+        .collect();
     assert_eq!(
         kinds,
         vec![
@@ -183,13 +224,23 @@ fn stride_and_columns_explicit_region() {
 #[test]
 fn stride_given_and_auto() {
     let f = build();
-    let o = Options { region: Some((REC as u64, (REC + ROWS * 64) as u64)), stride: Some(64), ..Options::default() };
+    let o = Options {
+        region: Some((REC as u64, (REC + ROWS * 64) as u64)),
+        stride: Some(64),
+        ..Options::default()
+    };
     let st = sniff(&f.data, "s", &o, &user_sigs()).structure.unwrap();
     assert_eq!(st.stride, 64);
-    let auto = sniff(&f.data, "s", &Options::default(), &user_sigs()).structure.expect("auto structure");
+    let auto = sniff(&f.data, "s", &Options::default(), &user_sigs())
+        .structure
+        .expect("auto structure");
     assert_eq!(auto.stride, 64);
     assert!(auto.auto_region);
-    assert!(auto.region_start >= (REC - 64) as u64 && auto.region_start <= (REC + 64) as u64, "{}", auto.region_start);
+    assert!(
+        auto.region_start >= (REC - 64) as u64 && auto.region_start <= (REC + 64) as u64,
+        "{}",
+        auto.region_start
+    );
 }
 
 #[test]
@@ -197,16 +248,32 @@ fn directory_grouping() {
     let dir = std::env::temp_dir().join(format!("recomp-sniff-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for i in 0..3u8 {
-        std::fs::write(dir.join(format!("a{i}.bin")), [b"SARC".as_slice(), &[i; 40]].concat()).unwrap();
-        std::fs::write(dir.join(format!("b{i}.dat")), [b"XYZW".as_slice(), &[i; 40]].concat()).unwrap();
+        std::fs::write(
+            dir.join(format!("a{i}.bin")),
+            [b"SARC".as_slice(), &[i; 40]].concat(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("b{i}.dat")),
+            [b"XYZW".as_slice(), &[i; 40]].concat(),
+        )
+        .unwrap();
     }
-    std::fs::write(dir.join("p.png"), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0]).unwrap();
+    std::fs::write(
+        dir.join("p.png"),
+        [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0],
+    )
+    .unwrap();
     let rep = recomp_sniff::dir::scan(&dir, &SigTable::builtin()).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(rep.files, 7);
     let sarc = rep.groups.iter().find(|g| g.key == "magic:SARC").unwrap();
     assert_eq!(sarc.count, 3);
-    let hdr = rep.groups.iter().find(|g| g.key.starts_with("hdr:")).unwrap();
+    let hdr = rep
+        .groups
+        .iter()
+        .find(|g| g.key.starts_with("hdr:"))
+        .unwrap();
     assert_eq!(hdr.count, 3);
     assert!(rep.groups.iter().any(|g| g.key == "magic:PNG"));
 }

@@ -49,7 +49,12 @@ fn sjis_len(d: &[u8], i: usize) -> Option<(usize, bool)> {
 }
 
 /// Scan `ranges` (absolute `[start,end)` pairs). Stops each encoding after `max` hits.
-pub fn find(d: &[u8], ranges: &[(usize, usize)], min_len: usize, max: usize) -> (Vec<StringHit>, bool) {
+pub fn find(
+    d: &[u8],
+    ranges: &[(usize, usize)],
+    min_len: usize,
+    max: usize,
+) -> (Vec<StringHit>, bool) {
     let min_len = min_len.max(2);
     let mut out: Vec<StringHit> = Vec::new();
     let mut truncated = false;
@@ -90,7 +95,12 @@ pub fn find(d: &[u8], ranges: &[(usize, usize)], min_len: usize, max: usize) -> 
                     i += 2;
                 }
                 if text.len() >= min_len {
-                    out.push(StringHit { offset: s as u64, len: i - s, enc: "utf16le", text });
+                    out.push(StringHit {
+                        offset: s as u64,
+                        len: i - s,
+                        enc: "utf16le",
+                        text,
+                    });
                     n += 1;
                 }
             } else {
@@ -149,7 +159,12 @@ pub fn find(d: &[u8], ranges: &[(usize, usize)], min_len: usize, max: usize) -> 
             if dbl >= 2 && chars >= min_len && !utf8_spans.iter().any(|&(a, b)| s < b && i > a) {
                 let (t, _, bad) = encoding_rs::SHIFT_JIS.decode(&d[s..i]);
                 if !bad {
-                    out.push(StringHit { offset: s as u64, len: i - s, enc: "sjis", text: t.into_owned() });
+                    out.push(StringHit {
+                        offset: s as u64,
+                        len: i - s,
+                        enc: "sjis",
+                        text: t.into_owned(),
+                    });
                     n += 1;
                 }
             }
