@@ -26,13 +26,10 @@ code, data or translated output ships here.
 | | American Truck Simulator 1.62 (Linux x86-64 build, on Windows) |
 |---|---|
 | Functions found / lifted | 163,398 found, 161,750 lifted to C (8.96 M instructions) |
-| Instructions the lifter cannot translate yet | 56 sites in 54 functions[^avx] |
+| Instructions the lifter cannot translate yet | 56 sites in 54 functions |
 | Build output | 1.5 GB of C in about 1,000 units, one 186 MB DLL, 0 compile errors |
 | Runs | Boots through its own startup and writes its own `game.log.txt` |
-| Window / first frame | Not yet: stops at OpenGL device init |
-
-[^avx]: With the AVX and x87 lifter work on the `claude/lift-avx` branch, which is merging next.
-    Main lifts the same functions with 132 sites left.
+| Window / first frame | Not yet: display detection works and the X11 window path is reached; the current stop is a crash under diagnosis |
 
 This is real output from the recompiled binary, written by the game's own logger (trimmed;
 archive hashes and device ids cut):
@@ -53,9 +50,10 @@ archive hashes and device ids cut):
 ```
 
 The game ran its CPU topology probe, memory pools, worker threads, Steam init, validation of
-every `.scs` archive, its config and FMOD driver listing, all as recompiled code. Next: real
-RandR / Xinerama answers so the GL device comes up, then the first frame on the game's GL and
-Vulkan devices. A screenshot goes here when that frame exists.
+every `.scs` archive, its config and FMOD driver listing, all as recompiled code.
+
+Since this log was taken, RandR and Xinerama answer from the real Windows monitor list, so the OpenGL error above is gone and the game reaches its window setup. Next: the first frame
+on the game's GL or Vulkan device. A screenshot goes here when that frame exists.
 
 ## Quick start
 
