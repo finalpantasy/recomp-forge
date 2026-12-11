@@ -24,6 +24,12 @@ translated output ships here.
 
 ## Find the right tool for your game
 
+Start with `recomp-forge doctor <file>`: it reads any game binary (PE, ELF, Mach-O, Switch
+containers), reports the architecture, compiler, C++ RTTI, engine, graphics and audio APIs, and
+any packer or DRM wrapper (which puts the file out of scope), then prints the tools that apply
+and the exact commands in order. The full guide by goal and by format is in
+[docs/choose-a-tool.md](docs/choose-a-tool.md).
+
 | You want to | Use | Works on |
 |---|---|---|
 | See what a binary is and which tools apply | `recomp-sniff`, `recomp-coverage` | Any file |
@@ -90,6 +96,9 @@ the game. Paths are examples.
 
 ```sh
 cargo build --release
+
+# 0. What is this binary, and which tools apply?
+recomp-forge doctor path/to/amtrucks --deep
 
 # 1. Find functions and control flow (ELF imports are named from the PLT)
 recomp-cfg path/to/amtrucks -o work/program.json --stats
