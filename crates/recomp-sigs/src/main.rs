@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use recomp_core::{Addr, Image, Program};
 use recomp_sigs::{apply_to_program, gen_file_bytes, match_image, Db, GenOptions, GenStats};
+use recomp_sigs::fid::{self, Builder, FidDb, Library};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -28,6 +29,27 @@ enum Cmd {
         #[arg(long)]
         json: Option<PathBuf>,
     },
+    /// Build a FunctionID database from .a/.lib/.o/.obj files (hash model of Ghidra FunctionID).
+    BuildFid {
+        inputs: Vec<PathBuf>,
+        #[arg(short, long)]
+        output: PathBuf,
+        /// x86_64 or x86.
+        #[arg(long, default_value = "x86_64")]
+        arch: String,
+        /// Library family name stored in the database.
+        #[arg(long, default_value = "lib")]
+        name: String,
+        #[arg(long, default_value = "")]
+        lib_version: String,
+    },
+    /// Summarize a FunctionID database (ours or a Ghidra .fidb/.fidbf).
+    FidInfo {
+        db: PathBuf,
+        /// Print this many function records.
+        #[arg(long, default_value_t = 5)]
+        sample: usize,
+    },
     /// Merge several databases.
     Merge {
         inputs: Vec<PathBuf>,
@@ -39,7 +61,13 @@ enum Cmd {
     /// Find signatures in a binary.
     Match {
         binary: PathBuf,
-        #[arg(long, required = true)]
+        /// FunctionID databases (built by build-fid): name functions by hash, write recomp-names JSON.
+        #[arg(long)]
+        fid: Vec<PathBuf>,
+        /// Unstripped copy of the binary: print recall/precision against its symbols (stderr).
+        #[arg(long)]
+        truth: Option<PathBuf>,
+        #[arg(long)]
         db: Vec<PathBuf>,
         /// Program JSON: only its function entries are tested.
         #[arg(long)]
@@ -94,7 +122,64 @@ fn main() -> Result<()> {
             m.save(&output)?;
             eprintln!("merged: {} signatures ({} collisions dropped)", m.sigs.len(), dropped);
         }
-        Cmd::Match { binary, db, program, apply, min_confidence, overwrite, output } => {
+        Cmd::FidInfo { db, sample } => {
+            let d = FidDb::load(&db)?;
+            eprintln!("{:?}: {} libraries, {} functions, {} superior + {} inferior relations", d.arch, d.libs.len(), d.funcs.len(), d.superior.len(), d.inferior.len());
+            for l in d.libs.iter().take(3) {
+                eprintln!("  lib {} {} {}", l.family, l.version, l.variant);
+            }
+            for f in d.funcs.iter().take(sample) {
+                eprintln!("  {} cu={} full={:016x} spec={:016x} flags={}", f.name, f.quad.code_units, f.quad.full, f.quad.specific, f.flags);
+            }
+        }
+        Cmd::BuildFid { inputs, output, arch, name, lib_version } => {
+            let arch = match arch.as_str() {
+                "x86" => recomp_core::Arch::X86,
+                "x86_64" | "x64" => recomp_core::Arch::X86_64,
+                a => anyhow::bail!("unsupported arch {a} (x86_64 or x86)"),
+            };
+            let mut b = Builder::new(arch, Library { family: name, version: lib_version, variant: String::new() });
+            for p in &inputs {
+                let data = std::fs::read(p).with_context(|| p.display().to_string())?;
+                if let Err(e) = b.add_file_bytes(&data) {
+                    eprintln!("skip {}: {e:#}", p.display());
+                    b.stats.unparsed += 1;
+                }
+            }
+            let (db, st) = b.finish();
+            db.save(&output)?;
+            eprintln!(
+                "{} objects, {} functions: {} hashed ({} too short, {} duplicates), {} relations, {} unparsed -> {}",
+                st.objects, st.functions, st.hashed, st.too_short, st.duplicates, st.relations, st.unparsed, output.display()
+            );
+        }
+        Cmd::Match { binary, db, fid: fid_dbs, truth, program, apply: _fa, min_confidence, overwrite: _fo, output } if !fid_dbs.is_empty() => {
+            let _ = db;
+            let dbs = fid_dbs.iter().map(FidDb::load).collect::<Result<Vec<_>>>()?;
+            let img = Image::load(&binary)?;
+            let prog = program.as_ref().map(Program::load).transpose()?;
+            let starts: Vec<Addr> = match &prog {
+                Some(p) => p.functions.iter().map(|f| f.entry).collect(),
+                None => {
+                    let src = match &truth { Some(t) => Image::load(t)?, None => img.clone() };
+                    fid::truth_from_image(&src).keys().map(|&a| Addr(a)).collect()
+                }
+            };
+            anyhow::ensure!(!starts.is_empty(), "no function entries: pass --program");
+            let rep = fid::match_image(&dbs, &img, &starts);
+            let json = serde_json::to_string_pretty(&fid::names_json(&rep, img.arch, prog.as_ref(), min_confidence))?;
+            match output {
+                Some(o) => std::fs::write(o, json)?,
+                None => println!("{json}"),
+            }
+            eprintln!("{} functions, {} hashed, {} named, {} ambiguous left unnamed, {:.1} ms", rep.stats.functions, rep.stats.hashed, rep.stats.matched, rep.stats.ambiguous_unnamed, rep.stats.millis);
+            if let Some(t) = truth {
+                let tr = fid::truth_from_image(&Image::load(&t)?);
+                let s = fid::score_against(&rep, &tr, &dbs);
+                eprintln!("{}", serde_json::to_string_pretty(&s)?);
+            }
+        }
+        Cmd::Match { binary, db, fid: _, truth: _, program, apply, min_confidence, overwrite, output } => {
             let db = Db::merge(db.iter().map(Db::load).collect::<Result<Vec<_>>>()?);
             let img = Image::load(&binary)?;
             let mut prog = program.as_ref().map(Program::load).transpose()?;

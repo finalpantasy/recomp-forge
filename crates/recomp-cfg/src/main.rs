@@ -53,10 +53,32 @@ enum Cmd {
         #[arg(long)]
         list: bool,
     },
+    /// Compare a Program's function starts with the binary's `.eh_frame` FDE ranges.
+    Fde {
+        program: PathBuf,
+        /// The binary the program was made from.
+        #[arg(long)]
+        elf: PathBuf,
+        /// List function starts that lie inside an FDE range.
+        #[arg(long)]
+        list: bool,
+    },
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(Cmd::Fde { program, elf, list }) = &cli.cmd {
+        let p = Program::load(program)?;
+        let img = Image::load(elf)?;
+        let s = score::fde_score(&p, &recomp_cfg::seeds::eh_frame(&img));
+        println!("{s}");
+        if *list {
+            for a in &s.interior_list {
+                println!("interior {a:#x}");
+            }
+        }
+        return Ok(());
+    }
     if let Some(Cmd::Score { program, truth, list }) = &cli.cmd {
         let p = Program::load(program)?;
         let bytes = std::fs::read(truth).with_context(|| format!("reading {}", truth.display()))?;

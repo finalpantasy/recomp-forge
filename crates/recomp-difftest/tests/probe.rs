@@ -47,11 +47,11 @@ fn comiss_jae() {
     println!("{:#?}", r);
 }
 
-/// Lifter gap: jrcxz is not modeled (the lifted C calls rf_unhandled and falls through).
-/// Expected: rcx == 0 leaves rax unchanged, otherwise rax = 1. Actual: rax = 1 always.
+/// jrcxz: rcx == 0 leaves rax unchanged, otherwise rax = 1. Was a lifter gap (rf_unhandled);
+/// the lifter models jrcxz/jecxz/loop/loope/loopne now, so both probes must be clean.
 #[test]
 #[ignore]
-fn jrcxz_is_unhandled() {
+fn jrcxz_insn() {
     // jrcxz +5; mov eax,1; ret
     let code = [0xe3, 0x05, 0xb8, 1, 0, 0, 0, 0xc3];
     let r = probe("jrcxz", &code, &[
@@ -59,7 +59,11 @@ fn jrcxz_is_unhandled() {
         (2, 7, &[(Fallthrough, Some(7))]),
         (7, 8, &[(Return, None)]),
     ]);
-    println!("{:?}", r.map(|r| (r.status, r.note)));
+    let r = r.map(|r| (r.status, r.note));
+    println!("{:?}", r);
+    if let Some((st, note)) = r {
+        assert_eq!(st, recomp_difftest::types::Status::Clean, "{note}");
+    }
 }
 
 /// loop rel8 (decrement rcx, branch if nonzero).
@@ -73,5 +77,9 @@ fn loop_insn() {
         (2, 6, &[(CondTaken, Some(2)), (CondFallthrough, Some(6))]),
         (6, 7, &[(Return, None)]),
     ]);
-    println!("{:?}", r.map(|r| (r.status, r.note)));
+    let r = r.map(|r| (r.status, r.note));
+    println!("{:?}", r);
+    if let Some((st, note)) = r {
+        assert_eq!(st, recomp_difftest::types::Status::Clean, "{note}");
+    }
 }

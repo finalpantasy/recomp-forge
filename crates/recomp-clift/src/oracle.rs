@@ -124,6 +124,8 @@ impl OracleJit {
             mode: Mode::Oracle,
             promote,
             native_fp: true,
+            checked_mem: false,
+            oracle_nan: false,
         };
         OracleJit {
             tr: Translator::new(opts, cc),
@@ -253,6 +255,8 @@ impl NativeJit {
             mode: Mode::Native,
             promote,
             native_fp: true,
+            checked_mem: false,
+            oracle_nan: false,
         };
         NativeJit {
             tr: Translator::new(opts, cc),

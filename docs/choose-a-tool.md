@@ -35,7 +35,7 @@ Commands assume `work/` as your output folder. Every tool prints a summary on st
 | Input | What works | Start with |
 |---|---|---|
 | Linux x86-64 ELF | Full pipeline: functions, lift, build, boot on Windows (`recomp-boot-linux` with `recomp-rt-linux`, `recomp-rt-linux-gfx`, `recomp-rt-linux-bridge`) | `recomp-forge doctor game` |
-| Windows PE (x86, x86-64) | Analysis, lift and build today. The Windows runtime is in progress, so you cannot run the result yet | `recomp-cfg`, `recomp-hle pe`, `recomp-db`, `recomp-rtti` |
+| Windows PE (x86, x86-64) | x86-64: full pipeline through C (`recomp-cfg`, `recomp-lift`, `recomp-build` with `crates/recomp-boot-pe/c/hooks.c`), then `recomp-boot-pe run`. x86: analysis, lift and build only | `recomp-forge doctor game.exe` |
 | Switch NSO / NRO | Convert to ELF, analyze, lift AArch64 to C. No Switch OS runtime yet | `recomp-nx info`, `recomp-nx to-elf` |
 | Switch NSP / HFS0 / NCA | List and extract; NCA needs a keys file you supply | `recomp-nx ls`, `recomp-nx extract` |
 | Other ELF (32-bit, ARM, AArch64) | Analysis and lifting where the CPU is supported; no runtime | `recomp-cfg`, `recomp-coverage` |
@@ -67,6 +67,7 @@ The table below is the same one `recomp-forge tools --markdown` prints.
 | `recomp-hle` | translation | Generate stub skeletons for PE imports, Switch symbols, Linux imports, Switch IPC. | Listing what the OS or SDK layer must provide. |
 | `recomp-build` | build | Cached parallel clang build of lifted C into one library. | Optimized (clang) build; rebuilds only changed units. |
 | `recomp-clift` | build | Cranelift backend: compile the IR straight to objects and link; no C. | Fast whole-game build (about 18 s for 160k functions). |
+| `recomp-boot-pe` | runtime | Load and run a recompiled Windows x64 PE on Windows; imports bind to the host DLLs. | Running the output for a Windows x64 PE guest. |
 | `recomp-boot-linux` | runtime | Load and run a recompiled Linux x86-64 ELF on Windows. | Running the output for a Linux ELF guest. |
 | `recomp-rt-linux` | runtime | Guest memory, threads, libc, syscalls. Library used by boot-linux. | Extending the Linux runtime. |
 | `recomp-rt-linux-gfx` | runtime | X11 to Win32, GLX to WGL, Vulkan forwarding. Library used by boot-linux. | A guest needs a window or GL/Vulkan. |
@@ -76,4 +77,5 @@ The table below is the same one `recomp-forge tools --markdown` prints.
 | `recomp-difftest` | verify | Run thousands of lifted functions against the original code in Unicorn; rank mismatches. | Checking lifter correctness on a real binary (x86-64 ELF). |
 | `recomp-oracle` | verify | Diff one function against its recompiled version on random inputs, with shrinking. | One function is suspect. |
 | `recomp-e2e` | verify | Test-only: the whole Switch pipeline on a generated corpus, checked against Unicorn. | Seeing the Switch path work end to end; regression check. |
+| `recomp-names` | analysis | Name stripped functions from RTTI vtables, log and assert strings, import wrappers and call-graph propagation, with confidence and evidence. | The binary has no symbols and you want readable names. |
 | `recomp-mcp` | agent | MCP server: functions, xrefs, strings, disassembly, lifted C, RTTI, coverage for AI agents. | You want an AI agent to explore a binary. |

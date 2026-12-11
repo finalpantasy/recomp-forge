@@ -314,6 +314,8 @@ fn speed(
                     mode: Mode::Native,
                     promote: p == "p",
                     native_fp: true,
+                    checked_mem: false,
+                    oracle_nan: false,
                 },
                 cc,
             );

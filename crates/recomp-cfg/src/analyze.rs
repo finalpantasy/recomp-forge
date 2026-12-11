@@ -59,6 +59,24 @@ impl<'a> Hist<'a> {
     }
     /// Instructions before `from`, nearest first: the fall-through predecessor, else the first
     /// jump that reached the block. Stops at calls.
+    /// Like [`Hist::back`], but walks up to `limit` instructions and through calls (for a
+    /// callee-saved register set once, far above its use).
+    pub fn back_far(self, from: u64, limit: u32) -> impl Iterator<Item = (u64, &'a Node)> + 'a {
+        let (mut cur, mut left) = (from, limit);
+        std::iter::from_fn(move || {
+            if left == 0 {
+                return None;
+            }
+            left -= 1;
+            let p = if self.jump_first {
+                *self.jprev.get(&cur).or_else(|| self.prev.get(&cur))?
+            } else {
+                *self.prev.get(&cur).or_else(|| self.jprev.get(&cur))?
+            };
+            cur = p;
+            Some((p, self.nodes.get(&p)?))
+        })
+    }
     pub fn back(self, from: u64) -> impl Iterator<Item = (u64, &'a Node)> + 'a {
         let (mut cur, mut left) = (from, 32u32);
         std::iter::from_fn(move || {
@@ -131,6 +149,9 @@ pub struct Stats {
     pub no_return: usize,
     pub bad_targets: usize,
     pub fde_seeds: usize,
+    /// Functions whose entry lies inside another function's unwind range (alternate entries:
+    /// unbounded jump-table targets or pointer seeds; they lift the owner's code they reach).
+    pub interior_entries: usize,
     pub rounds: usize,
     pub analyses: usize,
     pub elapsed: Duration,
@@ -146,6 +167,7 @@ impl fmt::Display for Stats {
         writeln!(f, "no-return functions  {}", self.no_return)?;
         writeln!(f, "dropped bad targets  {}", self.bad_targets)?;
         writeln!(f, "FDE seeds            {}", self.fde_seeds)?;
+        writeln!(f, "interior entries     {}", self.interior_entries)?;
         writeln!(f, "rounds / analyses    {} / {}", self.rounds, self.analyses)?;
         write!(f, "time                 {:.3} s", self.elapsed.as_secs_f64())
     }
@@ -159,27 +181,68 @@ struct Ctx<'a> {
     sorted: &'a [u64],
     noreturn: &'a HashSet<u64>,
     ranges: &'a HashMap<u64, Vec<(u64, u64)>>,
+    /// Every unwind range `(start, end, owner entry)`, sorted by start, non-overlapping.
+    unwind: &'a [(u64, u64, u64)],
 }
 
 fn in_ranges(r: &[(u64, u64)], a: u64) -> bool {
     r.iter().any(|&(s, e)| a >= s && a < e)
 }
 
+/// Sorted `(start, end, owner)` list of the unwind ranges (`.eh_frame` FDEs, `.pdata`).
+fn unwind_index(ranges: &HashMap<u64, Vec<(u64, u64)>>) -> Vec<(u64, u64, u64)> {
+    let mut v: Vec<(u64, u64, u64)> =
+        ranges.iter().flat_map(|(&o, r)| r.iter().filter(|x| x.1 > x.0).map(move |&(s, e)| (s, e, o))).collect();
+    v.sort_unstable();
+    v
+}
+
+/// The owner entry of the unwind range holding `a`, if any.
+fn unwind_owner(iv: &[(u64, u64, u64)], a: u64) -> Option<u64> {
+    let i = iv.partition_point(|x| x.0 <= a);
+    let x = iv[..i].last()?;
+    (a < x.1).then_some(x.2)
+}
+
+/// `a` lies inside an unwind range but is not where that range starts: a block, not a function.
+pub(crate) fn unwind_interior(iv: &[(u64, u64, u64)], a: u64) -> bool {
+    let i = iv.partition_point(|x| x.0 <= a);
+    iv[..i].last().is_some_and(|x| a > x.0 && a < x.1)
+}
+
 impl Ctx<'_> {
     fn can_decode(&self, a: u64) -> bool {
         self.img.is_exec(Addr(a)) && !self.man.is_data(a)
     }
+    /// Code ranges the function at `entry` owns: its own unwind ranges, or, for an entry that
+    /// lies inside another function's unwind range (a jump-table target or pointer seed in the
+    /// middle of a function), that function's ranges. Such an entry is an alternate way into
+    /// the owner's body, so it lifts the owner's code it reaches as its own blocks.
+    fn own_ranges(&self, entry: u64) -> Option<&Vec<(u64, u64)>> {
+        self.ranges.get(&entry).or_else(|| self.ranges.get(&unwind_owner(self.unwind, entry)?))
+    }
+    /// `t` is inside the unwind range of the function at `entry` (so a branch there stays local
+    /// even when `t` is also some other function's entry).
+    fn local(&self, entry: u64, t: u64) -> bool {
+        self.own_ranges(entry).is_some_and(|r| in_ranges(r, t)) && self.can_decode(t)
+    }
+    /// Falling through or branching to `t` enters another function.
+    fn enters_other(&self, entry: u64, t: u64) -> bool {
+        t != entry && self.entries.contains(&t) && !self.local(entry, t)
+    }
     /// A direct jump from function `entry` to `t` leaves the function.
     fn is_tail(&self, entry: u64, t: u64) -> bool {
-        t != entry
-            && (self.entries.contains(&t)
-                || !self.can_decode(t)
-                || match self.ranges.get(&entry) {
-                    Some(r) => !in_ranges(r, t),
-                    // No unwind range: a jump below the entry, or at or past the next known
-                    // entry, leaves the function.
-                    None => t < entry || self.next_entry(entry).is_some_and(|n| t >= n),
-                })
+        if t == entry || self.local(entry, t) {
+            return false;
+        }
+        self.entries.contains(&t)
+            || !self.can_decode(t)
+            || match self.own_ranges(entry) {
+                Some(_) => true,
+                // No unwind range: a jump below the entry, or at or past the next known
+                // entry, leaves the function.
+                None => t < entry || self.next_entry(entry).is_some_and(|n| t >= n),
+            }
     }
     fn next_entry(&self, entry: u64) -> Option<u64> {
         let i = self.sorted.partition_point(|&e| e <= entry);
@@ -235,7 +298,7 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
     let mut tables = Vec::new();
     let mut refs = Vec::new();
     let mut new_entries = Vec::new();
-    let ranges = ctx.ranges.get(&entry);
+    let ranges = ctx.own_ranges(entry);
     let mut stack = vec![entry];
     // A path ran into bytes that do not decode: the function is not fully known.
     let mut incomplete = false;
@@ -258,7 +321,7 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
             };
             let next = pc.wrapping_add(node.len as u64);
             // Running into the next function's entry leaves this function.
-            let next_is_entry = next != entry && ctx.entries.contains(&next);
+            let next_is_entry = ctx.enters_other(entry, next);
             let mut ev: Vec<Edge> = Vec::new();
             let (mut term, mut ft) = (true, false);
             let cref = match node.raw {
@@ -354,8 +417,9 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
                     } else if ctx.man.tailcalls.contains(&pc) {
                         Ind::Tail
                     } else {
-                        let r = resolve(img, Hist { nodes: &nodes, prev: &prev, jprev: &jprev, jump_first: false }, pc, &node);
-                        validate(ctx, entry, ranges, r)
+                        let h = Hist { nodes: &nodes, prev: &prev, jprev: &jprev, jump_first: false };
+                        let r = resolve(img, h, pc, &node);
+                        settle(ctx, entry, ranges, h, &node, r)
                     };
                     match ind {
                         Ind::Table { table, targets } => {
@@ -403,8 +467,9 @@ fn analyze_fn(ctx: &Ctx, entry: u64) -> FnOut {
         // whole function known; a new table adds blocks, so repeat until nothing changes.
         let mut again = false;
         for (pc, node) in std::mem::take(&mut pending_ind) {
-            let r = resolve(img, Hist { nodes: &nodes, prev: &prev, jprev: &jprev, jump_first: false }, pc, &node);
-            match validate(ctx, entry, ranges, r) {
+            let h = Hist { nodes: &nodes, prev: &prev, jprev: &jprev, jump_first: false };
+            let r = resolve(img, h, pc, &node);
+            match settle(ctx, entry, ranges, h, &node, r) {
                 Ind::Table { table, targets } => {
                     let (mut ev, mut seen) = (Vec::new(), HashSet::new());
                     for &t in &targets {
@@ -502,15 +567,42 @@ fn validate(ctx: &Ctx, entry: u64, ranges: Option<&Vec<(u64, u64)>>, ind: Ind) -
     if let Ind::Table { targets, .. } = &ind {
         let bad = targets.is_empty()
             || targets.iter().any(|&t| {
-                !ctx.can_decode(t)
-                    || ranges.is_some_and(|r| !in_ranges(r, t))
-                    || (t != entry && ctx.entries.contains(&t))
+                !ctx.can_decode(t) || ranges.is_some_and(|r| !in_ranges(r, t)) || ctx.enters_other(entry, t)
             });
         if bad {
             return Ind::Unknown;
         }
     }
     ind
+}
+
+/// [`validate`], then, for a pointer-table jump the code does not bound (an index built from
+/// `setcc` bits, say), the table read while its entries stay inside the function's unwind
+/// range. The unwind range is exact for compiler output, so an entry outside it (or a zero,
+/// or the next table's first pointer into another function) ends the table.
+fn settle(ctx: &Ctx, entry: u64, ranges: Option<&Vec<(u64, u64)>>, h: Hist, n: &Node, r: Ind) -> Ind {
+    match validate(ctx, entry, ranges, r) {
+        Ind::Unknown => {}
+        o => return o,
+    }
+    let (Some(rg), Raw::X86(i)) = (ranges, n.raw) else { return Ind::Unknown };
+    let Some(tb) = x86::table_base(ctx.img, h, &i) else { return Ind::Unknown };
+    if ctx.img.is_exec(Addr(tb)) {
+        return Ind::Unknown;
+    }
+    let ps = ctx.img.arch.pointer_size() as u64;
+    let mut targets = Vec::new();
+    for k in 0..MAX_CASES {
+        let Some(t) = ctx.img.read_ptr(Addr(tb.wrapping_add(k * ps))).map(|a| a.0) else { break };
+        if !in_ranges(rg, t) || !ctx.can_decode(t) || ctx.enters_other(entry, t) {
+            break;
+        }
+        targets.push(t);
+    }
+    if targets.len() < 2 {
+        return Ind::Unknown;
+    }
+    Ind::Table { table: Some(tb), targets }
 }
 
 fn align_up(a: u64, n: u64) -> u64 {
@@ -609,12 +701,13 @@ pub fn analyze_full(img: &Image, man: &Manifest, opts: &Options) -> (Program, St
     let mut gaps_done = !opts.scan_gaps;
     let mut st = Stats::default();
     st.fde_seeds = seeds.fde_seeds;
+    let unwind = unwind_index(&seeds.ranges);
 
     loop {
         st.rounds += 1;
         let mut sorted: Vec<u64> = entries.iter().copied().collect();
         sorted.sort_unstable();
-        let ctx = Ctx { img, man, entries: &entries, sorted: &sorted, noreturn: &noreturn, ranges: &seeds.ranges };
+        let ctx = Ctx { img, man, entries: &entries, sorted: &sorted, noreturn: &noreturn, ranges: &seeds.ranges, unwind: &unwind };
         let outs: Vec<(u64, FnOut)> = dirty.par_iter().map(|&e| (e, analyze_fn(&ctx, e))).collect();
         st.analyses += outs.len();
         let mut new_e: BTreeSet<u64> = outs
@@ -647,7 +740,11 @@ pub fn analyze_full(img: &Image, man: &Manifest, opts: &Options) -> (Program, St
         }
         if new_e.is_empty() && !gaps_done {
             gaps_done = true;
-            new_e = gap_scan(img, man, &results).into_iter().filter(|e| !entries.contains(e)).collect();
+            // A prologue-looking address inside an unwind range is code of that function.
+            new_e = gap_scan(img, man, &results)
+                .into_iter()
+                .filter(|e| !entries.contains(e) && !unwind_interior(&unwind, *e))
+                .collect();
         }
         let changed: HashSet<u64> = new_e.iter().copied().chain(noreturn.difference(&old_nr).copied()).collect();
         if changed.is_empty() || st.rounds >= MAX_ROUNDS {
@@ -699,6 +796,7 @@ pub fn analyze_full(img: &Image, man: &Manifest, opts: &Options) -> (Program, St
         st.blocks += f.blocks.len();
         st.jump_tables += f.jump_tables.len();
         st.no_return += f.no_return as usize;
+        st.interior_entries += unwind_interior(&unwind, f.entry.0) as usize;
         for e in f.blocks.iter().flat_map(|b| &b.edges) {
             match e.kind {
                 EdgeKind::IndirectJump => st.unresolved_indirect += 1,

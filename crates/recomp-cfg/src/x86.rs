@@ -267,7 +267,10 @@ fn rel_table(img: &Image, f: &mut InstructionInfoFactory, h: Hist, add_pos: u64,
     let bv = match reg_value(f, h, lpos, b, bits) {
         Some(v) => v,
         None if img.arch == recomp_core::Arch::X86_64 && l.memory_displacement64() != 0 => img.base.0,
-        None => return None,
+        None => match far_value(f, h, lpos, b, bits).or_else(|| far_value(f, h.alt(), lpos, b, bits)) {
+            Some(v) => v,
+            None => return None,
+        },
     };
     let table = mask(bv.wrapping_add(l.memory_displacement64()), bits);
     let ix = l.memory_index().full_register();
@@ -339,4 +342,50 @@ pub(crate) fn code_ref(i: &Instruction, bits: u32) -> Option<u64> {
         Mnemonic::Push if bits == 32 && i.op0_kind() == OpKind::Immediate32 => Some(i.immediate(0)),
         _ => None,
     }
+}
+
+/// Table address of an absolute pointer-table jump (`jmp [T+idx*ps]`, or `mov r,[T+idx*ps]`
+/// then `jmp r`) whose case count could not be bounded from the code.
+pub(crate) fn table_base(img: &Image, h: Hist, jmp: &Instruction) -> Option<u64> {
+    let ps = img.arch.pointer_size() as u64;
+    let bits = img.arch.bitness();
+    let abs = |i: &Instruction| {
+        (i.memory_base() == Register::None && i.memory_index() != Register::None && i.memory_index_scale() as u64 == ps)
+            .then(|| mask(i.memory_displacement64(), bits))
+    };
+    match jmp.op0_kind() {
+        OpKind::Memory => abs(jmp),
+        OpKind::Register => {
+            let mut f = InstructionInfoFactory::new();
+            let (_, w) = find_writer(&mut f, h, jmp.ip(), jmp.op0_register().full_register())?;
+            (w.mnemonic() == Mnemonic::Mov && w.op1_kind() == OpKind::Memory).then(|| abs(&w)).flatten()
+        }
+        _ => None,
+    }
+}
+
+/// Callee-saved under the Win64 or SysV x86-64 conventions (rsi/rdi only under Win64; a wrong
+/// guess still has to pass table validation: every target decodable and inside the function).
+fn callee_saved(r: Register) -> bool {
+    matches!(
+        r,
+        Register::RBX | Register::RBP | Register::RSI | Register::RDI | Register::R12 | Register::R13 | Register::R14 | Register::R15
+    )
+}
+
+/// Constant in a callee-saved table base register set in an earlier block, often above calls
+/// (`lea r13,[rip+T]` once, then `movsxd rax,[r13+rax*4]; add rax,r13; jmp rax` in a loop).
+fn far_value(f: &mut InstructionInfoFactory, h: Hist, from: u64, reg: Register, _bits: u32) -> Option<u64> {
+    if !callee_saved(reg) {
+        return None;
+    }
+    for (_, n) in h.back_far(from, 2048) {
+        let Raw::X86(i) = n.raw else { return None };
+        if !writes(f, &i, reg) {
+            continue;
+        }
+        return (i.mnemonic() == Mnemonic::Lea && i.op1_kind() == OpKind::Memory && i.is_ip_rel_memory_operand())
+            .then(|| i.ip_rel_memory_address());
+    }
+    None
 }

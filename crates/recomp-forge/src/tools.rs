@@ -25,6 +25,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "recomp-hle", group: "translation", purpose: "Generate stub skeletons for PE imports, Switch symbols, Linux imports, Switch IPC.", when: "Listing what the OS or SDK layer must provide." },
     Tool { name: "recomp-build", group: "build", purpose: "Cached parallel clang build of lifted C into one library.", when: "Optimized (clang) build; rebuilds only changed units." },
     Tool { name: "recomp-clift", group: "build", purpose: "Cranelift backend: compile the IR straight to objects and link; no C.", when: "Fast whole-game build (about 18 s for 160k functions)." },
+    Tool { name: "recomp-boot-pe", group: "runtime", purpose: "Load and run a recompiled Windows x64 PE on Windows; imports bind to the host DLLs.", when: "Running the output for a Windows x64 PE guest." },
     Tool { name: "recomp-boot-linux", group: "runtime", purpose: "Load and run a recompiled Linux x86-64 ELF on Windows.", when: "Running the output for a Linux ELF guest." },
     Tool { name: "recomp-rt-linux", group: "runtime", purpose: "Guest memory, threads, libc, syscalls. Library used by boot-linux.", when: "Extending the Linux runtime." },
     Tool { name: "recomp-rt-linux-gfx", group: "runtime", purpose: "X11 to Win32, GLX to WGL, Vulkan forwarding. Library used by boot-linux.", when: "A guest needs a window or GL/Vulkan." },
@@ -34,6 +35,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "recomp-difftest", group: "verify", purpose: "Run thousands of lifted functions against the original code in Unicorn; rank mismatches.", when: "Checking lifter correctness on a real binary (x86-64 ELF)." },
     Tool { name: "recomp-oracle", group: "verify", purpose: "Diff one function against its recompiled version on random inputs, with shrinking.", when: "One function is suspect." },
     Tool { name: "recomp-e2e", group: "verify", purpose: "Test-only: the whole Switch pipeline on a generated corpus, checked against Unicorn.", when: "Seeing the Switch path work end to end; regression check." },
+    Tool { name: "recomp-names", group: "analysis", purpose: "Name stripped functions from RTTI vtables, log and assert strings, import wrappers and call-graph propagation, with confidence and evidence.", when: "The binary has no symbols and you want readable names." },
     Tool { name: "recomp-mcp", group: "agent", purpose: "MCP server: functions, xrefs, strings, disassembly, lifted C, RTTI, coverage for AI agents.", when: "You want an AI agent to explore a binary." },
 ];
 

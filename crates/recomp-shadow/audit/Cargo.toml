@@ -1,0 +1,18 @@
+[package]
+name = "shadow-audit"
+description = "LD_AUDIT library that logs every PLT call of the main executable as JSONL (Linux only)"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Not part of the recomp-forge workspace: built inside WSL2/Linux.
+[workspace]
+
+[lib]
+name = "shadow_audit"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 2
+panic = "abort"
