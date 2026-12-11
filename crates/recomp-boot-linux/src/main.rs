@@ -167,8 +167,18 @@ fn drain_log() {
     let g = g();
     let lines: Vec<String> = std::mem::take(&mut *g.rt.log.lock().unwrap());
     let mut f = g.log.lock().unwrap();
-    for l in lines {
-        let _ = writeln!(f, "rt: {l}");
+    let mut i = 0;
+    while i < lines.len() {
+        let mut j = i + 1;
+        while j < lines.len() && lines[j] == lines[i] {
+            j += 1;
+        }
+        if j - i > 1 {
+            let _ = writeln!(f, "rt: {} (x{})", lines[i], j - i);
+        } else {
+            let _ = writeln!(f, "rt: {}", lines[i]);
+        }
+        i = j;
     }
     let _ = f.flush();
 }
@@ -467,6 +477,9 @@ fn main() -> Result<()> {
     let (init, relocs, notes) = load_image(&rt, &file, &over)?;
 
     if let Some(d) = &a.bridge_dir {
+        // a build not started by Steam is identified by environment (as a dev build would be)
+        std::env::set_var("SteamAppId", "270880");
+        std::env::set_var("SteamGameId", "270880");
         let rep = recomp_rt_linux_bridge::register(&rt, d);
         eprintln!("bridge: fmod mapped {} stubbed {}, steam mapped {} stubbed {}, dlls {:?}", rep.fmod.mapped, rep.fmod.stubbed.len(), rep.steam.mapped, rep.steam.stubbed.len(), rep.dlls);
     }
