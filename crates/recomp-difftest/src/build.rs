@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Runtime hooks the lifted code may call. Calls are counted so the harness can tell that a
 /// function reached an instruction or dispatch the test cannot model.
 const STUBS: &str = r#"#include "recomp_rt.h"
+#include <stddef.h>
+RF_EXPORT uint64_t rf_regs_layout[6] = { sizeof(GuestRegsX64), offsetof(GuestRegsX64, xmm), offsetof(GuestRegsX64, mxcsr), offsetof(GuestRegsX64, x87), offsetof(GuestRegsX64, x87_sw), offsetof(GuestRegsX64, ymmh) };
 RF_EXPORT uint64_t rf_unh_count = 0;
 RF_EXPORT uint64_t rf_unh_last = 0;
 uint64_t rf_oob_count = 0;

@@ -14,6 +14,7 @@ use anyhow::{bail, Result};
 use cranelift_module::{default_libcall_names, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use recomp_clift::{isa_for, Cpu, Mode, Options, Translator};
+use recomp_lift::passes::AbiConfig;
 use recomp_lift::ir::{CallTarget, Func, Op, Term, Val};
 use recomp_core::{Image, Program};
 use recomp_lift::{c_backend, passes, x64};
@@ -48,6 +49,7 @@ pub fn build(
     promote: bool,
     cpu: Cpu,
     hot: &HashSet<u64>,
+    abi: &AbiConfig,
 ) -> Result<()> {
     let t0 = Instant::now();
     std::fs::create_dir_all(out.join("o"))?;
@@ -58,7 +60,6 @@ pub fn build(
             std::fs::remove_file(p)?;
         }
     }
-    let abi = x64::sysv_abi(false, false);
     let lifted: HashSet<u64> = prog.functions.iter().map(|f| f.entry.0).collect();
     // Balance shards by code bytes (a proxy for instructions).
     let costs: Vec<f64> = prog
@@ -216,7 +217,7 @@ pub fn link_direct(src: &str, lifted: &HashSet<u64>) -> String {
 
 /// Hot-list heuristic: guest functions that call the `top` most-called imports of a boot log
 /// (through their PLT stub or a `call [slot]`), most call sites first, at most `max`.
-pub fn hot_list(img: &Image, prog: &Program, boot_log: &Path, imports: &Path, top: usize, max: usize) -> Result<Vec<u64>> {
+pub fn hot_list(img: &Image, prog: &Program, abi: &AbiConfig, boot_log: &Path, imports: &Path, top: usize, max: usize) -> Result<Vec<u64>> {
     let log = std::fs::read_to_string(boot_log)?;
     let names: Vec<String> = log
         .lines()
@@ -234,7 +235,6 @@ pub fn hot_list(img: &Image, prog: &Program, boot_log: &Path, imports: &Path, to
         .filter_map(|i| i["slot"].as_u64())
         .collect();
     eprintln!("hot imports {names:?}: {} slots", slots.len());
-    let abi = x64::sysv_abi(false, false);
     let funcs: Vec<Func> = prog
         .functions
         .iter()
@@ -339,4 +339,20 @@ pub fn link(out: &Path, cc: &str, hooks: &Path, jobs: usize) -> Result<()> {
         out.join("lifted.dll").display()
     );
     Ok(())
+}
+
+/// ABI for a guest binary, chosen by file format the way recomp-lift does: System V for
+/// ELF, Win64 for PE. Win64 keeps rsi, rdi and xmm6-15 callee-saved, so the optimizer must
+/// not drop their restores.
+pub fn abi_for(binary: &Path) -> AbiConfig {
+    let mut h = [0u8; 4];
+    let elf = std::fs::File::open(binary)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut h))
+        .map(|()| x64::is_elf(&h))
+        .unwrap_or(false);
+    if elf {
+        x64::sysv_abi(false, false)
+    } else {
+        x64::win64_abi(false)
+    }
 }
