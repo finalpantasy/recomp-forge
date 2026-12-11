@@ -30,6 +30,9 @@ struct Cli {
     /// recomp-sigs databases (rule 5)
     #[arg(long)]
     sigs: Vec<PathBuf>,
+    /// Reuse a `recomp-rtti scan -o rtti.json` instead of rescanning the binary
+    #[arg(long)]
+    rtti: Option<PathBuf>,
     /// Skip the RTTI rules
     #[arg(long)]
     no_rtti: bool,
@@ -40,7 +43,11 @@ fn main() -> Result<()> {
     let bytes = std::fs::read(&cli.binary).with_context(|| format!("reading {}", cli.binary.display()))?;
     let img = Image::parse(&bytes)?;
     let prog = Program::load(&cli.program)?;
-    let rtti = if cli.no_rtti { None } else { recomp_rtti::scan(&bytes).ok() };
+    let rtti = match (&cli.rtti, cli.no_rtti) {
+        (_, true) => None,
+        (Some(p), _) => Some(serde_json::from_str::<recomp_rtti::model::Output>(&std::fs::read_to_string(p).with_context(|| p.display().to_string())?).with_context(|| format!("parsing {}", p.display()))?),
+        (None, _) => recomp_rtti::scan(&bytes).ok(),
+    };
     let mut dbs = Vec::new();
     for p in &cli.sigs {
         dbs.push(recomp_sigs::Db::load(p)?);

@@ -137,9 +137,33 @@ pub struct Session {
     is_elf: bool,
     built: Mutex<Option<Arc<Built>>>,
     rtti: OnceLock<std::result::Result<recomp_rtti::model::Output, String>>,
+    names: Mutex<Option<Arc<Names>>>,
+}
+
+/// A recomp-names file with an address index.
+pub struct Names {
+    file: recomp_names::NamesFile,
+    by_addr: HashMap<u64, usize>,
+    path: PathBuf,
+}
+
+impl Names {
+    fn load(path: &Path) -> Result<Names> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let file = recomp_names::NamesFile::from_json(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let by_addr = file.names.iter().enumerate().map(|(i, n)| (n.addr.0, i)).collect();
+        Ok(Names { file, by_addr, path: path.to_path_buf() })
+    }
+    fn get(&self, a: u64) -> Option<&recomp_names::Name> {
+        self.by_addr.get(&a).map(|&i| &self.file.names[i])
+    }
 }
 
 impl Session {
+    fn names_opt(&self) -> Option<Arc<Names>> {
+        self.names.lock().unwrap().clone()
+    }
+
     fn built_opt(&self) -> Option<Arc<Built>> {
         self.built.lock().unwrap().clone()
     }
@@ -250,6 +274,9 @@ impl Registry {
             "lift_function" => lift_function(s, a),
             "rtti_classes" => rtti_classes(s, a),
             "coverage" => coverage(s, a),
+            "load_names" => load_names(s, a),
+            "find_function" => find_function(s, a),
+            "names_stats" => names_stats(s),
             other => bail!("unknown tool {other:?}"),
         }
     }
@@ -284,7 +311,10 @@ impl Registry {
             *n += 1;
             format!("b{n}")
         };
-        let s = Arc::new(Session { handle: handle.clone(), path, program_path, img, is_elf, built: Mutex::new(built), rtti: OnceLock::new() });
+        let s = Arc::new(Session { handle: handle.clone(), path, program_path, img, is_elf, built: Mutex::new(built), rtti: OnceLock::new(), names: Mutex::new(None) });
+        if let Some(np) = arg_str(a, "names") {
+            *s.names.lock().unwrap() = Some(Arc::new(Names::load(Path::new(np))?));
+        }
         let mut v = summary(&s);
         v["open_ms"] = json!(t.elapsed().as_millis());
         self.sessions.lock().unwrap().insert(handle, s);
@@ -318,6 +348,52 @@ fn summary(s: &Session) -> Value {
     v
 }
 
+// ------------------------------------------------------------------ names
+
+fn load_names(s: &Session, a: &Args) -> Result<Value> {
+    let n = Names::load(Path::new(need_str(a, "path")?))?;
+    let v = json!({"path": n.path.display().to_string(), "names": n.file.names.len(), "tool": n.file.tool});
+    *s.names.lock().unwrap() = Some(Arc::new(n));
+    Ok(v)
+}
+
+fn need_names(s: &Session) -> Result<Arc<Names>> {
+    s.names_opt().ok_or_else(|| anyhow!("no names loaded: call load_names (or open_binary with `names`) first"))
+}
+
+fn find_function(s: &Session, a: &Args) -> Result<Value> {
+    let n = need_names(s)?;
+    let re = regex_of(a, "name_pattern")?;
+    let min = a.get("min_confidence").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let rule = arg_str(a, "rule");
+    let (offset, limit) = paging(a);
+    let rows: Vec<Value> = n
+        .file
+        .names
+        .iter()
+        .filter(|x| x.confidence >= min && rule.is_none_or(|r| x.rule == r) && re.is_match(&x.name))
+        .map(|x| json!({"addr": hex(x.addr.0), "name": x.name, "rule": x.rule, "confidence": (x.confidence as f64 * 100.0).round() / 100.0, "evidence": x.evidence}))
+        .collect();
+    let mut out = Map::new();
+    put_page(&mut out, &rows, offset, limit);
+    Ok(Value::Object(out))
+}
+
+fn names_stats(s: &Session) -> Result<Value> {
+    let n = need_names(s)?;
+    let st = &n.file.stats;
+    let mut bands = [0usize; 4];
+    for x in &n.file.names {
+        bands[if x.confidence >= 0.8 { 0 } else if x.confidence >= 0.6 { 1 } else if x.confidence >= 0.4 { 2 } else { 3 }] += 1;
+    }
+    Ok(json!({
+        "path": n.path.display().to_string(), "tool": n.file.tool, "named": n.file.names.len(),
+        "functions": st.functions, "unnamed_functions": st.unnamed_functions, "share_of_unnamed": st.share_of_unnamed,
+        "by_rule": st.by_rule, "loggers": st.loggers,
+        "confidence_bands": {"0.8+": bands[0], "0.6-0.8": bands[1], "0.4-0.6": bands[2], "below 0.4": bands[3]},
+    }))
+}
+
 // ------------------------------------------------------------------ cfg_build
 
 fn cfg_build(s: &Session, a: &Args) -> Result<Value> {
@@ -346,7 +422,8 @@ fn function_info(s: &Session, a: &Args) -> Result<Value> {
     let limit = arg_usize(a, "limit", 25).clamp(1, MAX_LIMIT);
     let start = f.blocks.iter().map(|x| x.start.0).min().unwrap_or(entry);
     let end = f.blocks.iter().map(|x| x.end.0).max().unwrap_or(entry);
-    let name = f.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| b.db.describe(entry));
+    let generated = s.names_opt().and_then(|n| n.get(entry).cloned());
+    let name = f.name.clone().filter(|n| !n.is_empty()).or_else(|| generated.as_ref().map(|g| g.name.clone())).unwrap_or_else(|| b.db.describe(entry));
 
     let blocks: Vec<Value> = f
         .blocks
@@ -413,6 +490,9 @@ fn function_info(s: &Session, a: &Args) -> Result<Value> {
     });
     if given != entry {
         out["queried"] = json!(hex(given));
+    }
+    if let Some(g) = generated {
+        out["generated"] = json!({"name": g.name, "rule": g.rule, "confidence": (g.confidence as f64 * 100.0).round() / 100.0, "evidence": g.evidence, "alternatives": g.alternatives});
     }
     Ok(out)
 }

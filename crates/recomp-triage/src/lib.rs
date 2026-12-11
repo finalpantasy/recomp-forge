@@ -38,6 +38,8 @@ pub struct Paths {
     pub c_dir: Option<PathBuf>,
     pub game_log: Option<PathBuf>,
     pub no_rtti: bool,
+    /// names.json from recomp-names: labels functions the CFG left unnamed
+    pub names: Option<PathBuf>,
 }
 
 fn first_existing(c: &[Option<PathBuf>]) -> Option<PathBuf> {
@@ -73,6 +75,11 @@ impl Ctx {
             if let Some(pp) = prog_p {
                 eprintln!("loading {} ...", pp.display());
                 ctx.prog = Some(prog::ProgIndex::load(&pp)?);
+                if let (Some(np), Some(pi)) = (&p.names, ctx.prog.as_mut()) {
+                    let n = recomp_names::NamesFile::from_json(&std::fs::read_to_string(np).with_context(|| np.display().to_string())?)?;
+                    let k = pi.apply_names(&n);
+                    eprintln!("names: {k} functions labelled from {}", np.display());
+                }
             }
         }
         if let Some(e) = &p.elf {

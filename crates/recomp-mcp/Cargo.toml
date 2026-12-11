@@ -19,6 +19,7 @@ recomp-rtti = { path = "../recomp-rtti" }
 recomp-lift = { path = "../recomp-lift" }
 recomp-coverage = { path = "../recomp-coverage" }
 recomp-sniff = { path = "../recomp-sniff" }
+recomp-names = { path = "../recomp-names" }
 iced-x86.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
