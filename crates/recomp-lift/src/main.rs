@@ -42,6 +42,9 @@ struct Args {
     /// With --shards: compile big functions with `optnone, noinline`.
     #[arg(long)]
     big_fn_optnone: bool,
+    /// With --shards: fast-build layout: per-unit declarations (protos.h stays tiny) and units chosen by a hash of the function address, so one changed function dirties one unit.
+    #[arg(long)]
+    stable_units: bool,
     /// With --shards: export these guest entries (comma list, hex or decimal) by name; repeatable.
     /// Every other function is hidden; the dispatch table is always exported.
     #[arg(long, value_delimiter = ',')]
@@ -133,7 +136,11 @@ fn main() -> Result<()> {
                     big_fn_optnone: a.big_fn_optnone,
                     exports,
                 };
-                let sh = c_backend::emit_sharded_x64_opts(&funcs, &opts);
+                let sh = if a.stable_units {
+                    c_backend::emit_sharded_x64_stable(&funcs, &opts)
+                } else {
+                    c_backend::emit_sharded_x64_opts(&funcs, &opts)
+                };
                 std::fs::write(out.join("protos.h"), &sh.protos)?;
                 std::fs::write(out.join("dispatch.c"), &sh.dispatch)?;
                 for (i, u) in sh.units.iter().enumerate() {

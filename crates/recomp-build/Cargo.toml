@@ -1,0 +1,15 @@
+[package]
+name = "recomp-build"
+description = "Incremental, content-hashed parallel C build driver for recompiled output (compile units, link, timings)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+blake3 = { version = "1", default-features = false, features = ["std", "pure"] }

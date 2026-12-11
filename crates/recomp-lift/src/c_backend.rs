@@ -767,6 +767,18 @@ pub fn balance(costs: &[f64], bins: usize) -> Vec<Vec<usize>> {
 /// `exports`; indirect calls resolve through `rf_lookup` in `dispatch.c`, so no function needs an
 /// exported symbol (a PE exports table stops at 65,535 names).
 pub fn emit_sharded_x64_opts(funcs: &[Func], o: &ShardOpts) -> Sharded {
+    emit_sharded_inner(funcs, o, false)
+}
+
+/// Like [`emit_sharded_x64_opts`] but built for fast, incremental compiles: `protos.h` is only the
+/// runtime include, each unit declares just the functions it defines or calls, and small functions
+/// go to unit `hash(entry) % shards` (so one changed function dirties one unit; the big-function
+/// units follow the shard units). `dispatch.c` carries its own full declarations.
+pub fn emit_sharded_x64_stable(funcs: &[Func], o: &ShardOpts) -> Sharded {
+    emit_sharded_inner(funcs, o, true)
+}
+
+fn emit_sharded_inner(funcs: &[Func], o: &ShardOpts, stable: bool) -> Sharded {
     let lifted: BTreeMap<u64, String> = funcs
         .iter()
         .map(|f| (f.entry_addr, f.name.clone()))
@@ -790,6 +802,7 @@ pub fn emit_sharded_x64_opts(funcs: &[Func], o: &ShardOpts) -> Sharded {
     let nbig = big.iter().filter(|&&b| b).count();
 
     let mut protos = String::from(PROTOS_PRELUDE);
+    let mut decls: Vec<String> = Vec::with_capacity(funcs.len());
     for (f, &b) in funcs.iter().zip(&big) {
         let vis = match &o.exports {
             Exports::All => "RF_EXPORT",
@@ -801,23 +814,55 @@ pub fn emit_sharded_x64_opts(funcs: &[Func], o: &ShardOpts) -> Sharded {
         } else {
             ""
         };
-        let _ = writeln!(
-            protos,
-            "{vis}{opt} void {}({} *r, GuestMem *m);",
+        decls.push(format!(
+            "{vis}{opt} void {}({} *r, GuestMem *m);\n",
             f.name,
             regs_ty(true)
-        );
+        ));
+    }
+    if !stable {
+        for d in &decls {
+            protos.push_str(d);
+        }
     }
     protos.push_str("#endif\n");
 
     let small: Vec<usize> = (0..funcs.len()).filter(|&i| !big[i]).collect();
     let costs: Vec<f64> = small.iter().map(|&i| compile_cost(lines[i])).collect();
-    let bins = balance(&costs, o.shards.max(1));
+    let bins = if stable {
+        let n = o.shards.max(1);
+        let mut v = vec![Vec::new(); n];
+        for (k, &i) in small.iter().enumerate() {
+            v[(mix64(funcs[i].entry_addr) % n as u64) as usize].push(k);
+        }
+        v
+    } else {
+        balance(&costs, o.shards.max(1))
+    };
+    let by_name: std::collections::HashMap<&str, usize> = funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
 
     let mut units = Vec::new();
     let mut info = Vec::new();
     let mut make = |idx: &[usize], is_big: bool| {
         let mut s = String::from(UNIT_PRELUDE);
+        if stable {
+            let mut need: BTreeSet<usize> = idx.iter().copied().collect();
+            for &i in idx {
+                for_each_ident(&bodies[i], |id| {
+                    if let Some(&k) = by_name.get(id) {
+                        need.insert(k);
+                    }
+                });
+            }
+            for k in need {
+                s.push_str(&decls[k]);
+            }
+            s.push('\n');
+        }
         let (mut l, mut c) = (0, 0.0);
         for &i in idx {
             s.push_str(&bodies[i]);
@@ -832,19 +877,31 @@ pub fn emit_sharded_x64_opts(funcs: &[Func], o: &ShardOpts) -> Sharded {
             big: is_big,
         });
     };
-    for i in (0..funcs.len()).filter(|&i| big[i]) {
-        make(&[i], true);
+    if !stable {
+        for i in (0..funcs.len()).filter(|&i| big[i]) {
+            make(&[i], true);
+        }
     }
     for bin in &bins {
         let idx: Vec<usize> = bin.iter().map(|&k| small[k]).collect();
-        if !idx.is_empty() {
+        if stable || !idx.is_empty() {
             make(&idx, false);
+        }
+    }
+    if stable {
+        for i in (0..funcs.len()).filter(|&i| big[i]) {
+            make(&[i], true);
         }
     }
 
     let mut sorted: Vec<&Func> = funcs.iter().collect();
     sorted.sort_by_key(|f| f.entry_addr);
     let mut d = String::from(UNIT_PRELUDE);
+    if stable {
+        for x in &decls {
+            d.push_str(x);
+        }
+    }
     d.push_str("typedef struct { uint64_t addr; RfFn fn; } RfDispEnt;\n");
     d.push_str("RF_EXPORT const RfDispEnt rf_dispatch_table[] = {\n");
     for f in &sorted {
@@ -918,4 +975,31 @@ pub fn ninja_build(units: usize, cc: &str, cflags: &str, out_dll: &str) -> Strin
         objs.join(" ")
     );
     s
+}
+
+/// SplitMix64 finalizer: spreads entry addresses evenly over the shard units.
+fn mix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Calls `f` with every identifier-shaped token in `s` that starts with `f`.
+fn for_each_ident(s: &str, mut f: impl FnMut(&str)) {
+    let b = s.as_bytes();
+    let (mut i, n) = (0, b.len());
+    while i < n {
+        if b[i].is_ascii_alphanumeric() || b[i] == b'_' {
+            let st = i;
+            while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            if b[st] == b'f' {
+                f(&s[st..i]);
+            }
+        } else {
+            i += 1;
+        }
+    }
 }
