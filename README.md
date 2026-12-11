@@ -2,26 +2,53 @@
 
 # recomp-forge
 
-**A static recompiler for PC games. Turn an x86-64 Linux or Windows game you own into native C, compile it, and run it.**
+**Static recompilation and reverse-engineering toolkit for any game binary. Pick the tools your game needs: find functions, name them, lift them to C or machine code, check them against the real CPU, and run the result natively.**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](https://www.rust-lang.org)
-[![Targets](https://img.shields.io/badge/guest-x86--64%20%7C%20x86%20%7C%20AArch64-informational.svg)](#crates)
-[![Status](https://img.shields.io/badge/ATS%201.62-boots%2C%20no%20window%20yet-yellow.svg)](#status)
+[![Guests](https://img.shields.io/badge/guest-x86--64%20%7C%20x86%20%7C%20AArch64-informational.svg)](#platform-support)
+[![Formats](https://img.shields.io/badge/formats-PE%20%7C%20ELF%20%7C%20NSO%2FNRO-informational.svg)](#platform-support)
 
-[Status](#status) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Compared with other tools](#compared-with-other-tools) · [Crates](#crates) · [AI agents](#use-it-from-an-ai-agent) · [Scope and legal](#scope-and-legal) · [FAQ](#faq)
+[Find the right tool](#find-the-right-tool-for-your-game) · [Platform support](#platform-support) · [Case study](#case-study-a-160000-function-pc-game) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Compared with other tools](#compared-with-other-tools) · [Crates](#crates) · [AI agents](#use-it-from-an-ai-agent) · [FAQ](#faq)
 
 </div>
 
-recomp-forge is a static recompilation toolkit in Rust, built the way N64Recomp and XenonRecomp
-work for consoles, but for desktop executables: x86-64 Linux ELF, x86 and x86-64 Windows PE, and
-Switch AArch64 NSO / NRO. It finds every function, lifts the machine code to C, compiles it into
-one native library, and runs it on a runtime that stands in for the original operating system.
-The first full target is the Linux build of American Truck Simulator 1.62: 161,750 functions,
-9 million instructions, running on Windows. Each player runs the tools on their own copy; no game
-code, data or translated output ships here.
+recomp-forge is a set of Rust tools for static recompilation: taking a compiled game, finding
+every function, translating the machine code into C or native code, and running it on a runtime
+that stands in for the original platform. It does for PC and Switch binaries what N64Recomp and
+XenonRecomp do for consoles, and each tool also works on its own, so a project that only needs
+function discovery, class recovery, naming or differential testing can take just that piece.
+All tools share one JSON format, `program.json`, so their output feeds each other and Ghidra or
+REA output can stand in for any step. You run them on games you own; no game code, data or
+translated output ships here.
 
-## Status
+## Find the right tool for your game
+
+| You want to | Use | Works on |
+|---|---|---|
+| See what a binary is and which tools apply | `recomp-sniff`, `recomp-coverage` | Any file |
+| Find every function and its control flow | `recomp-cfg` (or `recomp-export` from Ghidra / REA) | PE, ELF, NSO / NRO, raw code |
+| Recover C++ classes, vtables and inheritance | `recomp-rtti` | MSVC and Itanium RTTI: PE, ELF, Mach-O |
+| Name functions in a stripped binary | `recomp-sigs` (library signatures), `recomp-match` (names from another build), `recomp-tables` (registration tables) | x86, x86-64, AArch64 |
+| Query calls, strings, constants and xrefs | `recomp-db`, or `recomp-mcp` from an AI agent | Any `program.json` |
+| Translate functions to C or Rust | `recomp-lift` | x86-64, AArch64 |
+| Build the whole game fast | `recomp-clift build` (Cranelift, seconds) or `recomp-build` (cached clang) | x86-64 |
+| Check the translation against the real CPU | `recomp-difftest`, `recomp-oracle`, `recomp-trace` | x86-64, AArch64 |
+| Run a recompiled Linux game on Windows | `recomp-boot-linux` with `recomp-rt-linux`, `-gfx`, `-bridge` | x86-64 ELF |
+| Find why a recompiled build crashed or hung | `recomp-triage` | Boot logs from any runtime |
+| Unpack Switch containers | `recomp-nx` (your own keys) | NSO, NRO, NSP, XCI |
+| Generate HLE stubs for imports or OS services | `recomp-hle` | PE imports, Switch `nn::` symbols |
+
+## Platform support
+
+| Guest | Analysis (cfg, rtti, db, sigs) | Lift to C / machine code | Correctness checks | Runtime |
+|---|---|---|---|---|
+| x86-64 Linux ELF | Yes | Yes | Yes (Unicorn) | `recomp-boot-linux` on Windows |
+| x86-64 Windows PE | Yes | Yes | `recomp-oracle` per function | In progress |
+| x86 (32-bit) PE / ELF | Function discovery (`recomp-cfg`), RTTI | Not yet | Not yet | Not yet |
+| Switch AArch64 NSO / NRO | Yes | Yes | Yes (Unicorn, end-to-end test) | HLE stubs only |
+
+## Case study: a 160,000-function PC game
 
 | | American Truck Simulator 1.62 (Linux x86-64 build, on Windows) |
 |---|---|
@@ -223,8 +250,9 @@ the side.
 profile, debug and patch at the source level: higher frame-rate caps, new renderers, mods that
 replace whole functions, ports to new platforms.
 
-**Does it run Windows games?** The analysis and lifting work on PE files today. The runtime
-work so far targets Linux ELF guests on Windows. Protected executables are out of scope.
+**Does it run Windows games?** Analysis and lifting work on x86-64 PE files today. A PE runtime
+(`recomp-boot-pe`, imports bound to the real Windows DLLs) is in progress; the Linux ELF runtime
+runs today. Protected executables are out of scope.
 
 **How do I check that the translation is right?** Run `recomp-difftest` on your build: it
 executes lifted functions and the original machine code on the same random inputs and lists
