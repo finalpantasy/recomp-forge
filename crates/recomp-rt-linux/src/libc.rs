@@ -204,7 +204,7 @@ pub fn lookup(name: &str) -> Option<HostFn> {
         "__nanosleep" => "nanosleep",
         "open64" => "open",
         "lseek64" => "lseek",
-        "fstat64" | "__fxstat" | "__fxstat64" => "fstat",
+        "fstat64" => "fstat",
         "__memcpy_chk" => "memcpy",
         "__strcpy_chk" => "strcpy",
         "__memset_chk" => "memset",
@@ -446,6 +446,10 @@ pub fn lookup(name: &str) -> Option<HostFn> {
         },
         "lseek" => |rt, r| {
             let v = sc::sys_lseek(rt, r.arg(0) as i32, r.arg(1) as i64, r.arg(2));
+            ret_sys(rt, r, v)
+        },
+        "__fxstat" | "__fxstat64" => |rt, r| {
+            let v = sc::sys_fstat(rt, r.arg(1) as i32, r.arg(2));
             ret_sys(rt, r, v)
         },
         "fstat" => |rt, r| {

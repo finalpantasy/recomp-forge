@@ -514,7 +514,7 @@ fn main() -> Result<()> {
     for s in &a.guest_args {
         argv.push(push_str(s, &mut sp));
     }
-    let env = ["HOME=/home/ats", "USER=ats", "PWD=/game", "LANG=en_US.UTF-8", "PATH=/usr/bin:/bin", "SHELL=/bin/sh"];
+    let env = ["HOME=/home/ats", "USER=ats", "PWD=/game", "LANG=en_US.UTF-8", "PATH=/usr/bin:/bin", "SHELL=/bin/sh", "SteamAppId=270880", "SteamGameId=270880"];
     let envp: Vec<u64> = env.iter().map(|s| push_str(s, &mut sp)).collect();
     for (s, p) in env.iter().zip(&envp) {
         if let Some((k, v)) = s.split_once('=') {
