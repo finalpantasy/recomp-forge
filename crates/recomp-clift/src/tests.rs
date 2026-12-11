@@ -365,3 +365,43 @@ fn hot_loops_run_natively() {
     let (s, d) = ((hot::SRC - hot::GUEST_BASE) as usize, (hot::DST - hot::GUEST_BASE) as usize);
     assert_eq!(buf[s..s + hot::N_BYTES as usize], buf[d..d + hot::N_BYTES as usize]);
 }
+
+#[test]
+fn cpu_levels_build_an_isa() {
+    use crate::{isa_for, Cpu};
+    for cpu in [Cpu::Native, Cpu::V2, Cpu::V3] {
+        let isa = isa_for(cpu, "speed");
+        assert_eq!(isa.triple().architecture, cranelift_codegen::isa::lookup_by_name("x86_64").unwrap().triple().architecture);
+    }
+    let v2 = isa_for(Cpu::V2, "speed");
+    let flags = v2.isa_flags();
+    let on = |n: &str| flags.iter().any(|f| f.name == n && f.as_bool() == Some(true));
+    assert!(on("has_sse42") && on("has_popcnt") && !on("has_avx"));
+    let v3 = isa_for(Cpu::V3, "speed");
+    assert!(v3.isa_flags().iter().any(|f| f.name == "has_avx2" && f.as_bool() == Some(true)));
+}
+
+#[test]
+fn promotion_plan_skips_clean_and_dead_registers() {
+    // r1 = 5; call; r2 = r1; return: r1 is flushed before the call (dirty) and reloaded after
+    // it (read); r2 is written after the call, so only r2 is flushed at return.
+    let ops = vec![
+        Op::WriteReg { reg: 1, v: Val::C(5) },
+        Op::Call { target: CallTarget::Direct(0x10) },
+        Op::ReadReg { dst: 0, reg: 1 },
+        Op::WriteReg { reg: 2, v: Val::T(0) },
+    ];
+    let f = Func {
+        entry_addr: 0,
+        name: "p".into(),
+        entry: 0,
+        blocks: BTreeMap::from([(0, Block { addr: 0, synthetic: false, insts: ops.into_iter().map(|op| Inst { addr: 0, op }).collect(), term: Term::Return, term_addr: 0 })]),
+        next_temp: 1,
+        asm: BTreeMap::new(),
+    };
+    let p = crate::promo_plan(&f, 0b110);
+    assert_eq!(p.entry, 0);
+    assert_eq!(p.flush[&(0, 1)], 0b010);
+    assert_eq!(p.reload[&(0, 1)], 0b010);
+    assert_eq!(p.term_flush[&0], 0b100);
+}

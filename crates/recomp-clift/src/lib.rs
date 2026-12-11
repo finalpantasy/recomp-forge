@@ -340,23 +340,60 @@ impl Translator {
         };
         let mut seg = |b: &mut FunctionBuilder, s: i32| seg_hook(b, s, seg_ref.expect("seg ref"));
 
+        // Promotion plan: which registers each flush must store (maybe dirty) and each reload
+        // must load (live afterwards). See `promo_plan`.
+        let pmask: u128 = vars.keys().fold(0, |m, &r| m | 1u128 << r);
+        let plan = promo_plan(f, pmask);
+        let mut pf: u128;
+        let mut pr: u128;
         macro_rules! flush {
-            () => {
+            () => {{
+                let mut flags: Vec<(u32, Value)> = vec![];
                 for (&reg, &v) in &vars {
-                    if written.contains(&reg) {
+                    if pf >> reg & 1 == 1 {
                         let x = b.use_var(v);
-                        store_reg(&mut b, reg, x);
+                        match loc(mode, reg) {
+                            Loc::Flag(bit) => flags.push((bit, x)),
+                            _ => store_reg(&mut b, reg, x),
+                        }
                     }
                 }
-            };
+                if !flags.is_empty() {
+                    let mk: u64 = flags.iter().fold(0, |m, f| m | 1u64 << f.0);
+                    let mut x = b.ins().load(I64, rf, rp, RFLAGS_OFF);
+                    x = b.ins().band_imm_s(x, !mk as i64);
+                    for (bit, v) in flags {
+                        let y = b.ins().ishl_imm_s(v, bit as i64);
+                        x = b.ins().bor(x, y);
+                    }
+                    b.ins().store(rf, x, rp, RFLAGS_OFF);
+                }
+            }};
         }
         macro_rules! reload {
-            () => {
+            () => {{
+                let mut fl: Option<Value> = None;
                 for (&reg, &v) in &vars {
-                    let x = load_reg(&mut b, reg, &mut seg);
-                    b.def_var(v, x);
+                    if pr >> reg & 1 == 1 {
+                        let x = match loc(mode, reg) {
+                            Loc::Flag(bit) => {
+                                let w = match fl {
+                                    Some(w) => w,
+                                    None => {
+                                        let w = b.ins().load(I64, rf, rp, RFLAGS_OFF);
+                                        fl = Some(w);
+                                        w
+                                    }
+                                };
+                                let x = b.ins().ushr_imm_s(w, bit as i64);
+                                b.ins().band_imm_s(x, 1)
+                            }
+                            _ => load_reg(&mut b, reg, &mut seg),
+                        };
+                        b.def_var(v, x);
+                    }
                 }
-            };
+            }};
         }
 
         // Entry: guest memory delta and promoted registers.
@@ -367,6 +404,7 @@ impl Translator {
         } else {
             None
         };
+        pr = plan.entry;
         reload!();
         b.ins().jump(blocks[&f.entry], &[]);
 
@@ -449,8 +487,10 @@ impl Translator {
                     }
                 }};
             }
-            for inst in &blk.insts {
+            for (ii, inst) in blk.insts.iter().enumerate() {
                 st.ops += 1;
+                pf = plan.flush.get(&(*id, ii)).copied().unwrap_or(0);
+                pr = plan.reload.get(&(*id, ii)).copied().unwrap_or(0);
                 match inst.op {
                     Op::ReadReg { dst, reg } => {
                         let x = match vars.get(&reg) {
@@ -629,6 +669,7 @@ impl Translator {
                     }
                 }
             }
+            pf = plan.term_flush.get(id).copied().unwrap_or(0);
             match &blk.term {
                 Term::Jump(t) => {
                     b.ins().jump(blocks[t], &[]);
@@ -854,6 +895,138 @@ fn fp_native(b: &mut FunctionBuilder, op: FpOp, ty: FTy, x: Value, y: Value) -> 
     } else {
         r
     }
+}
+
+/// Register-promotion plan of one function (bit sets over IR register numbers).
+#[derive(Default, Debug)]
+pub struct PromoPlan {
+    /// Registers to load at entry (live there).
+    pub entry: u128,
+    /// (block, op index) of a Call/Unhandled: registers to store before it (maybe dirty).
+    pub flush: HashMap<(BlockId, usize), u128>,
+    /// (block, op index) of a Call/Unhandled: registers to load after it (live afterwards).
+    pub reload: HashMap<(BlockId, usize), u128>,
+    /// Block terminator that leaves the function (Return, Dispatch, TailCall, Switch default):
+    /// registers to store first.
+    pub term_flush: HashMap<BlockId, u128>,
+}
+
+fn leaves(t: &Term) -> bool {
+    matches!(t, Term::Return | Term::Dispatch(_) | Term::TailCall(_) | Term::Switch { .. })
+}
+
+/// Forward "maybe dirty" (written since the last flush or reload) and backward liveness of the
+/// promoted variables, where every flush uses its dirty set and every reload defines all.
+pub fn promo_plan(f: &Func, promoted: u128) -> PromoPlan {
+    let bit = |r: u8| (1u128 << r) & promoted;
+    let mut p = PromoPlan::default();
+    // Forward: dirty-in per block.
+    let mut din: BTreeMap<BlockId, u128> = f.blocks.keys().map(|k| (*k, 0)).collect();
+    loop {
+        let mut changed = false;
+        for (id, b) in &f.blocks {
+            let mut d = din[id];
+            for (i, inst) in b.insts.iter().enumerate() {
+                match inst.op {
+                    Op::WriteReg { reg, .. } => d |= bit(reg),
+                    Op::Call { .. } | Op::Unhandled { .. } => {
+                        p.flush.insert((*id, i), d);
+                        d = 0;
+                    }
+                    _ => {}
+                }
+            }
+            if leaves(&b.term) {
+                p.term_flush.insert(*id, d);
+            }
+            for s in b.term.succs() {
+                let e = din.get_mut(&s).expect("successor block");
+                if *e | d != *e {
+                    *e |= d;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Backward: live-in per block.
+    let mut lin: BTreeMap<BlockId, u128> = f.blocks.keys().map(|k| (*k, 0)).collect();
+    loop {
+        let mut changed = false;
+        for (id, b) in f.blocks.iter().rev() {
+            let mut live = b.term.succs().iter().fold(0, |l, s| l | lin[s]);
+            if leaves(&b.term) {
+                live |= p.term_flush[id];
+            }
+            for (i, inst) in b.insts.iter().enumerate().rev() {
+                match inst.op {
+                    Op::WriteReg { reg, .. } => live &= !bit(reg),
+                    Op::ReadReg { reg, .. } => live |= bit(reg),
+                    Op::Call { .. } | Op::Unhandled { .. } => {
+                        p.reload.insert((*id, i), live);
+                        live = p.flush[&(*id, i)];
+                    }
+                    _ => {}
+                }
+            }
+            if lin[id] != live {
+                lin.insert(*id, live);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    p.entry = lin[&f.entry];
+    p
+}
+
+/// Target CPU level for generated code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cpu {
+    /// Whatever this host has (cranelift-native detection).
+    Native,
+    /// x86-64-v2: SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B.
+    V2,
+    /// x86-64-v3: v2 plus AVX, AVX2, BMI1, BMI2, FMA, LZCNT.
+    V3,
+}
+
+impl std::str::FromStr for Cpu {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "native" => Ok(Cpu::Native),
+            "x86-64-v2" | "v2" => Ok(Cpu::V2),
+            "x86-64-v3" | "v3" => Ok(Cpu::V3),
+            _ => Err(format!("unknown cpu {s} (native, x86-64-v2, x86-64-v3)")),
+        }
+    }
+}
+
+/// An x86-64 Windows ISA for `cpu` (object files for the lifted DLL, and the JIT on this host).
+pub fn isa_for(cpu: Cpu, opt: &str) -> OwnedTargetIsa {
+    if cpu == Cpu::Native {
+        return host_isa(opt, false);
+    }
+    let mut fb = settings::builder();
+    fb.set("opt_level", opt).expect("opt_level");
+    fb.set("enable_verifier", "false").expect("verifier");
+    fb.set("is_pic", "false").expect("pic");
+    fb.set("enable_probestack", "true").expect("probestack");
+    fb.set("probestack_strategy", "inline").expect("probestack strategy");
+    let mut ib = cranelift_codegen::isa::lookup_by_name("x86_64-pc-windows-gnu").expect("x86-64 isa");
+    let mut feats = vec!["has_sse3", "has_ssse3", "has_cmpxchg16b", "has_sse41", "has_sse42", "has_popcnt"];
+    if cpu == Cpu::V3 {
+        feats.extend(["has_avx", "has_avx2", "has_bmi1", "has_bmi2", "has_fma", "has_lzcnt"]);
+    }
+    for f in feats {
+        ib.enable(f).unwrap_or_else(|e| panic!("{f}: {e:?}"));
+    }
+    ib.finish(settings::Flags::new(fb)).expect("isa")
 }
 
 #[cfg(test)]
