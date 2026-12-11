@@ -459,6 +459,11 @@ pub fn lookup(name: &str) -> Option<HostFn> {
             ret_sys(rt, r, v)
         },
         "mkdir" => |rt, r| {
+            if let Some(b) = rt.mem.cstr(r.arg(0)) {
+                if rt.path_map.is_virtual_dir(&String::from_utf8_lossy(&b)) {
+                    return ret_sys(rt, r, -17);
+                }
+            }
             let v = match host_path(rt, r.arg(0)) {
                 Ok(p) => std::fs::create_dir(p).map_or_else(|e| -io_errno(&e), |_| 0),
                 Err(e) => -e,
@@ -489,7 +494,10 @@ pub fn lookup(name: &str) -> Option<HostFn> {
             };
             ret_sys(rt, r, v)
         },
-        "readlink" => |rt, r| ret_sys(rt, r, -sc::EINVAL),
+        "readlink" => |rt, r| {
+            let v = sc::readlink_impl(rt, r.arg(0), r.arg(1), r.arg(2));
+            ret_sys(rt, r, v)
+        },
         "chdir" => |rt, r| {
             let v = match host_path(rt, r.arg(0)) {
                 Ok(p) if p.is_dir() => {

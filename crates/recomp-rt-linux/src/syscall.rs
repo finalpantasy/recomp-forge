@@ -45,6 +45,9 @@ pub fn sys_open(rt: &Runtime, path_addr: u64, flags: u64, _mode: u64) -> i64 {
         rt.log(format!("open({guest:?}): no path mapping"));
         return -ENOENT;
     };
+    if (flags & 3 != 0 || flags & 0o1100 != 0) && rt.path_map.is_readonly(&guest) {
+        return -13;
+    }
     let acc = flags & 3;
     let mut o = std::fs::OpenOptions::new();
     o.read(acc == 0 || acc == 2);
@@ -301,7 +304,7 @@ pub fn sys(rt: &Arc<Runtime>, regs: &mut Regs, nr: u64, a: [u64; 6]) -> i64 {
         79 => {
             if rt.mem.write(a[0], b"/\0") { a[0] as i64 } else { -EFAULT }
         }
-        89 => -EINVAL, // readlink: not a link
+        89 => readlink_impl(rt, a[0], a[1], a[2]),
         102 | 104 | 107 | 108 => 1000, // getuid, getgid, geteuid, getegid
         158 => {
             // arch_prctl: ARCH_SET_FS 0x1002, ARCH_GET_FS 0x1003
@@ -353,4 +356,17 @@ pub fn syscall_insn(rt: &Arc<Runtime>, regs: &mut Regs) {
     regs.gpr[RAX] = r as u64;
     regs.gpr[RCX] = regs.rip;
     regs.gpr[R11] = regs.rflags;
+}
+
+/// `readlink(path, buf, size)`: only `/proc/self/exe` is a link.
+pub fn readlink_impl(rt: &Runtime, path: u64, buf: u64, size: u64) -> i64 {
+    let Some(p) = rt.mem.cstr(path) else { return -EFAULT };
+    let g = String::from_utf8_lossy(&p).into_owned();
+    match crate::synth::readlink(&g) {
+        Some(t) => {
+            let n = (t.len() as u64).min(size) as usize;
+            if rt.mem.write(buf, &t.as_bytes()[..n]) { n as i64 } else { -EFAULT }
+        }
+        None => -EINVAL,
+    }
 }
