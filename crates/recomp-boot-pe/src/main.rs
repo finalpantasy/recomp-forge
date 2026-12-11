@@ -299,7 +299,7 @@ fn read_u64(a: u64) -> Option<u64> {
 fn triage_lines() {
     let gp: Vec<u64> = (0..16).map(|i| SNAP[i].load(Ordering::Relaxed)).collect();
     let rd = |a: u64| read_u64(a).unwrap_or(0);
-    let (rsp, rbp, rcx) = (gp[4], gp[5], gp[1]);
+    let (rbp, rcx) = (gp[5], gp[1]);
     say("guest state is as of the last import call (the host crash point is not tracked)");
     say(&format!("guest rip: {:#x}", SNAP[16].load(Ordering::Relaxed)));
     let names = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
