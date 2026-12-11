@@ -617,7 +617,7 @@ pub enum Exports {
 /// Options for [`emit_sharded_x64_opts`].
 #[derive(Clone, Debug)]
 pub struct ShardOpts {
-    /// Total number of compile units wanted (big-function units included; about, not exactly).
+    /// Number of units for the ordinary functions (each big function adds one more unit).
     pub shards: usize,
     /// A function with at least this many emitted lines gets a unit of its own.
     pub big_fn_lines: usize,
@@ -718,7 +718,7 @@ pub fn emit_sharded_x64_opts(funcs: &[Func], o: &ShardOpts) -> Sharded {
 
     let small: Vec<usize> = (0..funcs.len()).filter(|&i| !big[i]).collect();
     let costs: Vec<f64> = small.iter().map(|&i| compile_cost(lines[i])).collect();
-    let bins = balance(&costs, o.shards.saturating_sub(nbig).max(1));
+    let bins = balance(&costs, o.shards.max(1));
 
     let mut units = Vec::new();
     let mut info = Vec::new();

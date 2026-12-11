@@ -30,7 +30,7 @@ struct Args {
     /// Treat every register as live at calls and returns (unknown calling convention).
     #[arg(long)]
     conservative_abi: bool,
-    /// x86-64 C: write protos.h and about N unit_NNNN.c files of similar size instead of lifted.c.
+    /// x86-64 C: write protos.h, dispatch.c and N unit_NNNN.c files balanced by compile cost (plus one unit per big function) instead of lifted.c.
     #[arg(long, default_value_t = 0)]
     shards: usize,
     /// With --shards: a function of at least N emitted lines gets a unit of its own (0: off).

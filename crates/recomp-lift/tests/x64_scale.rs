@@ -126,7 +126,7 @@ fn big_functions_get_their_own_unit_and_symbols_are_hidden() {
     let small: Vec<f64> = s.info.iter().filter(|u| !u.big).map(|u| u.cost).collect();
     let (lo, hi) = (small.iter().cloned().fold(f64::MAX, f64::min), small.iter().cloned().fold(0.0, f64::max));
     assert!(hi <= lo * 1.5, "small units unbalanced: {small:?}");
-    assert_eq!(s.units.len(), 6, "shards counts the big unit");
+    assert_eq!(s.units.len(), 7, "6 shards plus the big function's own unit");
     // Every function is in exactly one unit, and the dispatch table lists all 41, sorted.
     let total: usize = s.units.iter().map(|u| u.matches("/* guest function 0x").count()).sum();
     assert_eq!(total, 41);
