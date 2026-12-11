@@ -2,7 +2,17 @@
 //! `this` pointer unless the function is static; i=32-bit int, p=pointer, u=64-bit value, f=float,
 //! b=bool by value, B=bool* out. Derived from the import list demangler output.
 use crate::Row;
-macro_rules! r { ($a:expr, $b:expr, $c:expr, $d:expr) => { Row { name: $a, cname: $b, dll: $c, sig: $d, ret: 'i' } }; }
+macro_rules! r {
+    ($a:expr, $b:expr, $c:expr, $d:expr) => {
+        Row {
+            name: $a,
+            cname: $b,
+            dll: $c,
+            sig: $d,
+            ret: 'i',
+        }
+    };
+}
 pub static FMOD_ROWS: [Row; 75] = [
     r!("_ZN4FMOD7Channel11getPositionEPjj", "FMOD5_Channel_GetPosition", "fmod", "ppi"),
     r!("_ZN4FMOD7Channel11setPositionEjj", "FMOD5_Channel_SetPosition", "fmod", "pii"),
