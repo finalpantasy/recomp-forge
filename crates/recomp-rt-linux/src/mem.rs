@@ -101,6 +101,15 @@ impl GuestMem {
         anyhow::bail!("recomp-rt-linux needs Windows (VirtualAlloc)")
     }
 
+    /// Inside the image or arena space already handed out (reserved arena past the bump pointer is
+    /// not), so a read cannot fault. For probing values that may or may not be pointers.
+    pub fn handed_out(&self, addr: u64, len: u64) -> bool {
+        if !self.contains(addr, len) {
+            return false;
+        }
+        addr + len <= self.arena_start || self.arena.try_lock().map_or(false, |a| addr + len <= a.next)
+    }
+
     pub fn contains(&self, addr: u64, len: u64) -> bool {
         addr >= self.guest_base
             && addr.checked_add(len).map_or(false, |e| e <= self.guest_base + self.size)
