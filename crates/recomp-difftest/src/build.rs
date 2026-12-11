@@ -1,0 +1,136 @@
+//! Lift the selected functions and compile them into one test DLL.
+
+use anyhow::{bail, Context, Result};
+use recomp_core::{Image, Program};
+use recomp_lift::{c_backend, lift_program, x64};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Runtime hooks the lifted code may call. Calls are counted so the harness can tell that a
+/// function reached an instruction or dispatch the test cannot model.
+const STUBS: &str = r#"#include "recomp_rt.h"
+RF_EXPORT uint64_t rf_unh_count = 0;
+RF_EXPORT uint64_t rf_unh_last = 0;
+void rf_dispatch(GuestRegsX64 *r, GuestMem *m, uint64_t target) { (void)r; (void)m; rf_unh_count++; rf_unh_last = target; }
+void rf_unhandled(GuestRegsX64 *r, GuestMem *m, uint64_t addr, uint32_t word) { (void)r; (void)m; (void)word; rf_unh_count++; rf_unh_last = addr; }
+uint64_t rf_seg_base(GuestRegsX64 *r, int seg) { (void)r; (void)seg; rf_unh_count++; return 0; }
+void rf_cpuid(GuestRegsX64 *r) { (void)r; rf_unh_count++; }
+void rf_syscall(GuestRegsX64 *r) { (void)r; rf_unh_count++; }
+void rf_rdtsc(GuestRegsX64 *r) { (void)r; rf_unh_count++; }
+void rf_xgetbv(GuestRegsX64 *r) { (void)r; rf_unh_count++; }
+"#;
+
+pub const DEFAULT_CC: &str = "A:/dev/toolchains/llvm-mingw/bin/x86_64-w64-mingw32-clang.exe";
+
+/// Find a mingw clang: `RECOMP_CLANG_DIR`, PATH, then the machine default.
+pub fn find_cc() -> Option<PathBuf> {
+    let names = ["x86_64-w64-mingw32-clang.exe", "x86_64-w64-mingw32-clang"];
+    if let Some(d) = std::env::var_os("RECOMP_CLANG_DIR").map(PathBuf::from) {
+        for n in names {
+            if d.join(n).exists() {
+                return Some(d.join(n));
+            }
+        }
+    }
+    if let Some(p) = std::env::var_os("PATH") {
+        for d in std::env::split_paths(&p) {
+            for n in names {
+                if d.join(n).exists() {
+                    return Some(d.join(n));
+                }
+            }
+        }
+    }
+    let d = PathBuf::from(DEFAULT_CC);
+    d.exists().then_some(d)
+}
+
+/// Lift `prog` (already reduced to the functions to build) and write C into `dir`.
+/// Returns the number of unit files and the lift statistics line.
+pub fn lift_to_dir(img: &Image, prog: &Program, dir: &Path, shards: usize) -> Result<(usize, String)> {
+    std::fs::create_dir_all(dir)?;
+    let abi = x64::sysv_abi(false, false);
+    let (funcs, stats) = lift_program(img, prog, &[], true, &abi)?;
+    std::fs::write(dir.join("recomp_rt.h"), c_backend::runtime_header_x64())?;
+    let opts = c_backend::ShardOpts {
+        shards,
+        big_fn_lines: 5000,
+        big_fn_optnone: false,
+        exports: c_backend::Exports::All,
+    };
+    let sh = c_backend::emit_sharded_x64_opts(&funcs, &opts);
+    std::fs::write(dir.join("protos.h"), &sh.protos)?;
+    std::fs::write(dir.join("dispatch.c"), &sh.dispatch)?;
+    std::fs::write(dir.join("stubs.c"), STUBS)?;
+    for (i, u) in sh.units.iter().enumerate() {
+        std::fs::write(dir.join(format!("unit_{i:04}.c")), u)?;
+    }
+    Ok((sh.units.len(), stats.summary()))
+}
+
+/// Compile every `.c` in `dir` (parallel) and link `difftest.dll`.
+pub fn compile_dir(dir: &Path, cc: &Path, jobs: usize) -> Result<PathBuf> {
+    let mut srcs: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "c"))
+        .collect();
+    srcs.sort();
+    let next = AtomicUsize::new(0);
+    let errs = std::sync::Mutex::new(Vec::<String>::new());
+    std::thread::scope(|s| {
+        for _ in 0..jobs.max(1) {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::SeqCst);
+                let Some(src) = srcs.get(i) else { break };
+                let obj = src.with_extension("o");
+                let mut c = Command::new(cc);
+                c.args(["-c", "-O1", "-w", "-DRF_X86_X87_NAN=1", "-I"]).arg(dir).arg(src).arg("-o").arg(&obj);
+                low_priority(&mut c);
+                match c.output() {
+                    Ok(o) if o.status.success() => {}
+                    Ok(o) => errs.lock().unwrap().push(format!(
+                        "{}: {}",
+                        src.display(),
+                        String::from_utf8_lossy(&o.stderr).chars().take(2000).collect::<String>()
+                    )),
+                    Err(e) => errs.lock().unwrap().push(format!("{}: {e}", src.display())),
+                }
+            });
+        }
+    });
+    let errs = errs.into_inner().unwrap();
+    if !errs.is_empty() {
+        bail!("{} compile error(s), first:\n{}", errs.len(), errs[0]);
+    }
+    let dll = dir.join("difftest.dll");
+    let mut c = Command::new(cc);
+    c.arg("-shared").arg("-o").arg(&dll);
+    for s in &srcs {
+        c.arg(s.with_extension("o"));
+    }
+    low_priority(&mut c);
+    let o = c.output().context("linking")?;
+    if !o.status.success() {
+        bail!("link failed: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    Ok(dll)
+}
+
+/// BelowNormal priority for child processes (Windows).
+pub fn low_priority(c: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x4000 | 0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = c;
+}
+
+/// Lift and compile in one step.
+pub fn build_dll(img: &Image, prog: &Program, dir: &Path, cc: &Path, jobs: usize, shards: usize) -> Result<(PathBuf, String)> {
+    let (_, stats) = lift_to_dir(img, prog, dir, shards)?;
+    let dll = compile_dir(dir, cc, jobs)?;
+    Ok((dll, stats))
+}
