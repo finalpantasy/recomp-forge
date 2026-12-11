@@ -24,5 +24,7 @@ pub mod score;
 pub mod seeds;
 mod x86;
 
-pub use analyze::{analyze, Options, Stats};
+pub use analyze::{analyze, analyze_full, AddrRefs, Options, Stats};
+pub mod elf;
+pub mod dispatch;
 pub use manifest::Manifest;
