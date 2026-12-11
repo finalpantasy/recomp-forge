@@ -116,6 +116,9 @@ pub struct Options {
     /// Do not seed functions from code pointers (lea/adr references, relocated or aligned
     /// data words) that land in code no function covers.
     pub no_pointer_seeds: bool,
+    /// Extra function entries (PLT stubs) and names for entries without a symbol.
+    pub extra_entries: Vec<u64>,
+    pub names: HashMap<u64, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -580,13 +583,26 @@ fn gap_scan(img: &Image, man: &Manifest, results: &HashMap<u64, FnOut>) -> BTree
     out
 }
 
+/// Code addresses that analysis saw taken as values: `lea`/`adr` targets and code pointers in data.
+#[derive(Debug, Default, Clone)]
+pub struct AddrRefs {
+    pub code: Vec<u64>,
+    pub data: Vec<u64>,
+}
+
 /// Discover functions and build their CFGs.
 pub fn analyze(img: &Image, man: &Manifest, opts: &Options) -> (Program, Stats) {
+    let (p, st, _) = analyze_full(img, man, opts);
+    (p, st)
+}
+
+/// [`analyze`] plus the address-taken references.
+pub fn analyze_full(img: &Image, man: &Manifest, opts: &Options) -> (Program, Stats, AddrRefs) {
     let t0 = Instant::now();
     let seeds = seeds::collect_with(img, man, !opts.ignore_symbols);
     let data_ptrs: Vec<u64> = if opts.no_pointer_seeds { Vec::new() } else { seeds::data_pointers(img) };
     let can = |a: u64| img.is_exec(Addr(a)) && !man.is_data(a);
-    let mut entries: HashSet<u64> = seeds.entries.iter().copied().filter(|&a| can(a)).collect();
+    let mut entries: HashSet<u64> = seeds.entries.iter().chain(opts.extra_entries.iter()).copied().filter(|&a| can(a)).collect();
     let mut noreturn: HashSet<u64> = man.noreturn.clone();
     let mut results: HashMap<u64, FnOut> = HashMap::new();
     let mut dirty: Vec<u64> = entries.iter().copied().collect();
@@ -663,6 +679,9 @@ pub fn analyze(img: &Image, man: &Manifest, opts: &Options) -> (Program, Stats) 
         dirty = d.into_iter().collect();
     }
 
+    let mut refs = AddrRefs { code: results.values().flat_map(|o| o.code_refs.iter().copied()).collect(), data: data_ptrs };
+    refs.code.sort_unstable();
+    refs.code.dedup();
     let mut p = Program::new(img.arch, img.base, format!("recomp-cfg {}", env!("CARGO_PKG_VERSION")));
     for (e, o) in results {
         if o.func.blocks.is_empty() {
@@ -671,7 +690,7 @@ pub fn analyze(img: &Image, man: &Manifest, opts: &Options) -> (Program, Stats) 
         st.bad_targets += o.bad_targets;
         let mut f = o.func;
         f.no_return = noreturn.contains(&e);
-        f.name = seeds.names.get(&e).cloned();
+        f.name = seeds.names.get(&e).or_else(|| opts.names.get(&e)).cloned();
         p.functions.push(f);
     }
     p.sort();
@@ -689,7 +708,7 @@ pub fn analyze(img: &Image, man: &Manifest, opts: &Options) -> (Program, Stats) 
         }
     }
     st.elapsed = t0.elapsed();
-    (p, st)
+    (p, st, refs)
 }
 
 /// Merged `[start, end)` intervals of every block of every function.

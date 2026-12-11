@@ -130,9 +130,35 @@ fn bound(f: &mut InstructionInfoFactory, h: Hist, from: u64, idx: Register, bits
     // `jcc`: the first conditional branch above the use, and whether this path is its taken side.
     let (mut cur, mut jcc, mut byte_tab, mut came) = (idx, None, None, from);
     let mut pending: Option<(Register, u64)> = None;
+    let mut mem_src: Option<(Register, Register, u32, u64, MemorySize)> = None;
     for (pos, n) in h.back(from) {
         let c = std::mem::replace(&mut came, pos);
         let Raw::X86(i) = n.raw else { return None };
+        if let Some(m) = mem_src {
+            // The index was loaded from memory: the very next compare must test that same operand.
+            if i.flow_control() == FlowControl::ConditionalBranch {
+                if jcc.is_none() {
+                    let taken = i.near_branch_target() == c && pos + i.len() as u64 != c;
+                    jcc = Some((i.mnemonic(), taken));
+                }
+                continue;
+            }
+            let same = i.mnemonic() == Mnemonic::Cmp
+                && i.op0_kind() == OpKind::Memory
+                && is_imm(i.op1_kind())
+                && (i.memory_base(), i.memory_index(), i.memory_index_scale(), i.memory_displacement64(), i.memory_size())
+                    == m;
+            if !same {
+                return None;
+            }
+            let n = i.immediate(1);
+            let count = match jcc? {
+                (Mnemonic::Ja, false) | (Mnemonic::Jbe, true) => n.checked_add(1)?,
+                (Mnemonic::Jae, false) | (Mnemonic::Jb, true) => n,
+                _ => return None,
+            };
+            return (count > 0 && count <= MAX_CASES).then_some(Bound { count, byte_tab });
+        }
         if i.flow_control() == FlowControl::ConditionalBranch {
             if jcc.is_none() {
                 let taken = i.near_branch_target() == c && pos + i.len() as u64 != c;
@@ -196,6 +222,9 @@ fn bound(f: &mut InstructionInfoFactory, h: Hist, from: u64, idx: Register, bits
                         let _ = r;
                         return (count > 0 && count <= MAX_CASES).then_some(Bound { count, byte_tab });
                     }
+                }
+                Mnemonic::Mov if byte_tab.is_none() && pending.is_none() && i.op0_kind() == OpKind::Register && i.op1_kind() == OpKind::Memory => {
+                    mem_src = Some((i.memory_base(), i.memory_index(), i.memory_index_scale(), i.memory_displacement64(), i.memory_size()));
                 }
                 // Sign-extends eax into rax: the same register.
                 Mnemonic::Cdqe => {}

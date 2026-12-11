@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use recomp_cfg::{analyze, manifest::parse_addr, score, Manifest, Options};
+use recomp_cfg::{analyze_full, manifest::parse_addr, score, Manifest, Options};
 use recomp_core::{Addr, Arch, Image, Program};
 use std::path::PathBuf;
 
@@ -36,6 +36,9 @@ struct Cli {
     /// Load address for --raw (hex or decimal).
     #[arg(long, default_value = "0")]
     base: String,
+    /// Write dispatch sidecars (addrtable.bin, address_taken.json, imports.json, unresolved.json) here.
+    #[arg(long)]
+    sidecar_dir: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -91,11 +94,48 @@ fn main() -> Result<()> {
         Some(p) => Manifest::load(p)?,
         None => Manifest::default(),
     };
-    let opts = Options { scan_gaps: cli.scan_gaps, ignore_symbols: cli.no_symbols, no_pointer_seeds: cli.no_pointer_seeds };
-    let (prog, st) = analyze(&img, &man, &opts);
-    match &cli.output {
-        Some(p) => prog.save(p)?,
-        None => println!("{}", prog.to_json()),
+    let elf = match (&cli.raw, img.arch) {
+        (None, Arch::X86_64) => {
+            let bytes = std::fs::read(binary).with_context(|| format!("reading {}", binary.display()))?;
+            recomp_cfg::elf::read(&bytes, &img)
+        }
+        _ => Default::default(),
+    };
+    let opts = Options {
+        scan_gaps: cli.scan_gaps,
+        ignore_symbols: cli.no_symbols,
+        no_pointer_seeds: cli.no_pointer_seeds,
+        extra_entries: elf.stubs.iter().map(|s| s.addr).collect(),
+        names: elf.stubs.iter().map(|s| (s.addr, format!("{}@plt", s.name))).collect(),
+    };
+    let (prog, st, refs) = analyze_full(&img, &man, &opts);
+    let (sites, open) = if img.arch == Arch::X86_64 {
+        (recomp_cfg::elf::import_sites(&img, &prog, &elf.slot_names), recomp_cfg::elf::unresolved_jumps(&img, &prog))
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    eprintln!(
+        "elf: {} PLT stubs named, {} PLT jumps through unnamed slots, {} GOT-relative import sites, {} open indirect jumps",
+        elf.stubs.len(),
+        elf.unnamed_stub_jumps,
+        sites.len(),
+        open.len()
+    );
+    for (k, n) in recomp_cfg::elf::summarize(&open) {
+        eprintln!("  open: {k}: {n}");
+    }
+    if let Some(dir) = &cli.sidecar_dir {
+        let entries: std::collections::HashSet<u64> = prog.functions.iter().map(|f| f.entry.0).collect();
+        let taken = recomp_cfg::elf::address_taken(&entries, &refs.code, &refs.data, &elf.reloc_ptrs);
+        let ex = recomp_cfg::dispatch::Extras { stubs: &elf.stubs, sites: &sites, unresolved: &open, taken: &taken };
+        let n = recomp_cfg::dispatch::write(&prog, dir, &ex)?;
+        eprintln!("sidecars: {n} address-taken functions in {}", dir.display());
+    }
+    if cli.output.is_some() || cli.sidecar_dir.is_none() {
+        match &cli.output {
+            Some(p) => prog.save(p)?,
+            None => println!("{}", prog.to_json()),
+        }
     }
     eprintln!(
         "recomp-cfg: {} functions, {} blocks, {} jump tables, {} unresolved indirect jumps, {:.3} s",
