@@ -867,7 +867,7 @@ impl CJit {
         }
         let module = cranelift_jit::JITModule::new(jb);
         let cc = module.target_config().default_call_conv;
-        let opts = recomp_clift::Options { mode: recomp_clift::Mode::Native, promote: false, native_fp: true };
+        let opts = recomp_clift::Options { mode: recomp_clift::Mode::Native, promote: false, native_fp: true, checked_mem: false, oracle_nan: false };
         CJit { tr: recomp_clift::Translator::new(opts, cc), ctx: module.make_context(), module, n: 0 }
     }
 
