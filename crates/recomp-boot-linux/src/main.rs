@@ -92,7 +92,7 @@ struct Globals {
     rt: Arc<Runtime>,
     call: CallFn,
     resume: ResumeFn,
-    jmps: Mutex<std::collections::HashMap<u64, [u64; 10]>>,
+    jmps: Mutex<std::collections::HashMap<u64, [u64; 30]>>,
     mem: *mut CMem,
     log: Mutex<std::fs::File>,
     trace: Mutex<VecDeque<String>>,
@@ -278,12 +278,15 @@ extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64, c
             g.rt.invoke(&mut regs, target);
             from_regs(c, &regs);
             if matches!(name.as_str(), "_setjmp" | "setjmp" | "__sigsetjmp" | "sigsetjmp" | "__setjmp") {
-                let mut b = [0u64; 10];
+                let mut b = [0u64; 30];
                 for i in 0..8 {
                     b[i] = unsafe { *ctx.add(i) };
                 }
                 b[8] = ctx as u64 + 64;
                 b[9] = unsafe { *ctx.add(8) };
+                for i in 0..20 {
+                    b[10 + i] = unsafe { *ctx.sub(21).add(i) }; // xmm6..15 saved below the register block
+                }
                 g.jmps.lock().unwrap().insert(env, b);
             }
             if let Some(to) = recomp_rt_linux::boot::take_longjmp() {
