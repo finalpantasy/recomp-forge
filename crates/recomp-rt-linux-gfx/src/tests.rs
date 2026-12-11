@@ -468,7 +468,19 @@ fn spirv_empty_main(model: u32) -> Vec<u8> {
 /// device, swapchain on the hidden window, render pass, pipeline from SPIR-V, one frame, present.
 #[test]
 fn vulkan_device_sequence_presents_a_frame_through_swapchain() {
+    // Own process: other tests leave the identity-mapped guest range reserved, and structures the
+    // driver fills (pNext chains) need guest pointers to be host pointers.
+    if std::env::var_os("RECOMP_VK_SEQ_CHILD").is_none() {
+        let st = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::vulkan_device_sequence_presents_a_frame_through_swapchain", "--test-threads=1"])
+            .env("RECOMP_VK_SEQ_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(st.success(), "device sequence child: {st:?}");
+        return;
+    }
     let (rt, mut r) = setup();
+    assert!(crate::cb::identity(&rt), "guest range must be identity-mapped");
     let (dpy, win) = open_window(&rt, &mut r);
     let z = |n: u64| {
         let a = rt.mem.arena_alloc(n.max(8), 16).unwrap();
