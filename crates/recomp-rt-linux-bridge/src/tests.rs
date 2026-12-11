@@ -8,6 +8,8 @@ const GUEST_OPEN: u64 = BASE + 0x1000;
 const GUEST_CB_RUN: u64 = BASE + 0x1100;
 const GUEST_CB_RUN_CR: u64 = BASE + 0x1110;
 const GUEST_CB_SIZE: u64 = BASE + 0x1120;
+const GUEST_WARN: u64 = BASE + 0x1130;
+static WARNINGS: Mutex<Vec<(u64, Vec<u8>)>> = Mutex::new(Vec::new());
 
 /// Guest `CCallbackBase` calls seen: (slot name, pv bytes read from guest memory, extra args).
 static CB_EVENTS: Mutex<Vec<(&'static str, Vec<u8>, u64, u64)>> = Mutex::new(Vec::new());
@@ -56,6 +58,13 @@ impl Dispatch for Guest {
                 r.set_ret(19);
             }
             GUEST_CB_SIZE => r.set_ret(CB_SIZE_BYTES),
+            GUEST_WARN => {
+                let m = rt
+                    .mem
+                    .cstr(r.gpr[RSI])
+                    .expect("message must be a guest pointer");
+                WARNINGS.lock().unwrap().push((r.gpr[RDI], m));
+            }
             GUEST_CB_RUN | GUEST_CB_RUN_CR => {
                 assert!(
                     rt.mem.contains(r.gpr[RSI], CB_SIZE_BYTES),
@@ -214,6 +223,46 @@ fn fmod_studio_system_nosound_and_guest_callback() {
         rt.mem.read_u32(slot + 12),
         0xdead,
         "out param must be written"
+    );
+
+    // getDriverInfo(this, id, name, namelen, guid, rate, mode, channels): the last two arguments
+    // are System V stack arguments and must reach the DLL (out values written through guest pointers).
+    let (nm, guid, out) = (
+        rt.heap_alloc(128, 16),
+        rt.heap_alloc(16, 16),
+        rt.heap_alloc(16, 16),
+    );
+    rt.mem.write(nm, &[0xAAu8; 128]);
+    rt.mem.write(out, &[0xEEu8; 16]);
+    let sp = r.rsp();
+    rt.mem.write_u64(sp, out + 8); // mode: written by the DLL as a 32-bit value
+    rt.mem.write_u64(sp + 8, out + 12); // channels
+    assert_eq!(
+        imp(
+            &rt,
+            &mut r,
+            "_ZN4FMOD6System13getDriverInfoEiPciP9FMOD_GUIDPiP16FMOD_SPEAKERMODES4_",
+            &[core, 0, nm, 128, guid, out]
+        ),
+        0,
+        "getDriverInfo"
+    );
+    let first = rt.mem.read_vec(nm, 128).unwrap();
+    assert!(
+        first.iter().position(|&b| b == 0).is_some_and(|n| n < 128) && first[0] != 0xAA,
+        "driver name must be written: {:?}",
+        &first[..16]
+    );
+    assert_ne!(rt.mem.read_u32(out), 0xEEEE_EEEE, "system rate");
+    assert_ne!(
+        rt.mem.read_u32(out + 8),
+        0xEEEE_EEEE,
+        "speaker mode (stack arg 7)"
+    );
+    assert_ne!(
+        rt.mem.read_u32(out + 12),
+        0xEEEE_EEEE,
+        "channels (stack arg 8)"
     );
 
     // FMOD callback into guest code: createSound with a guest file-open callback
@@ -652,4 +701,26 @@ fn steam_interfaces_and_callbacks() {
     assert!(rcr.2 & 0xff <= 1, "bIOFailure is a bool");
     imp(&rt, &mut r, "SteamAPI_UnregisterCallback", &[cb]);
     imp(&rt, &mut r, "SteamAPI_UnregisterCallResult", &[cr, call]);
+}
+
+/// SetWarningMessageHook: the guest function is called through a host trampoline with the
+/// severity and a guest copy of the message.
+#[test]
+fn steam_warning_hook_trampoline() {
+    if !Path::new(DIR).exists() {
+        eprintln!("skipped: no ATS install");
+        return;
+    }
+    let _lock = STEAM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (rt, _r, _rep) = setup();
+    let tramp = crate::steam_if::warning_hook_for_test(&rt, GUEST_WARN);
+    assert_ne!(tramp, 0);
+    let msg = b"hello from steam\0";
+    // the DLL calls it with the MSVC x64 convention
+    win::call(tramp, &[1, msg.as_ptr() as u64]);
+    let w = WARNINGS.lock().unwrap();
+    assert_eq!(w.last().unwrap().0, 1);
+    assert_eq!(w.last().unwrap().1, b"hello from steam");
+    drop(w);
+    assert_eq!(crate::steam_if::warning_hook_for_test(&rt, 0), 0);
 }
