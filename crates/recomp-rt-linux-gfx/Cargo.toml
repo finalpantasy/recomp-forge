@@ -1,0 +1,11 @@
+[package]
+name = "recomp-rt-linux-gfx"
+description = "Graphics and window layer for recompiled Linux x86-64 programs on Windows: X11 to Win32, GLX to WGL, runtime-loaded Vulkan to vulkan-1.dll"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+recomp-rt-linux = { path = "../recomp-rt-linux" }
