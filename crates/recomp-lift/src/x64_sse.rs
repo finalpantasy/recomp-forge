@@ -870,6 +870,45 @@ impl Xb {
                 let lo = self.or(x, y);
                 self.xset(d, (lo, z));
             }
+            M::Movddup | M::Movshdup | M::Movsldup => {
+                // SSE3 (Intel SDM vol. 2). MOVDDUP: dest = (src.q0, src.q0), source m64 or xmm.
+                // MOVSHDUP: dest dwords = (s1, s1, s3, s3). MOVSLDUP: (s0, s0, s2, s2).
+                let d = xd(ins, 0)?;
+                let s = self.xsrc(ins, 1)?;
+                let r = if mn == M::Movddup {
+                    (s.0, s.0)
+                } else {
+                    let base = (mn == M::Movshdup) as u32;
+                    let l: Vec<Val> = [0, 0, 2, 2]
+                        .iter()
+                        .map(|k| self.lane(s, k + base, 32))
+                        .collect();
+                    self.pack(&l, 32)
+                };
+                self.xset(d, r);
+            }
+            M::Pshufb => {
+                // SSSE3: for each byte i of the control (operand 1), bit 7 set gives 0, else the
+                // destination byte selected by its low four bits.
+                let d = xd(ins, 0)?;
+                let m = self.xsrc(ins, 1)?;
+                let a = self.xget(d);
+                let mut l = vec![];
+                for i in 0..16 {
+                    let c = self.lane(m, i, 8);
+                    let idx = self.and(c, 15);
+                    let sel_hi = self.bit(idx, 3);
+                    let half = self.sel(sel_hi, a.1, a.0);
+                    let sh = self.and(idx, 7);
+                    let sh = self.shl(sh, 3);
+                    let b = self.bin(BinOp::Lshr, half, sh);
+                    let b = self.and(b, 0xff);
+                    let zero = self.bit(c, 7);
+                    l.push(self.sel(zero, z, b));
+                }
+                let r = self.pack(&l, 8);
+                self.xset(d, r);
+            }
             M::Ldmxcsr => {
                 let a = self.ea(ins)?;
                 let v = self.load(a, 4);

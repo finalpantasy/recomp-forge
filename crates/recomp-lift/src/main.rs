@@ -30,6 +30,9 @@ struct Args {
     /// Treat every register as live at calls and returns (unknown calling convention).
     #[arg(long)]
     conservative_abi: bool,
+    /// ELF (System V) inputs: apply the textbook caller-saved clobber set at calls (default: only the flags, safe under GCC -fipa-ra).
+    #[arg(long)]
+    sysv_strict: bool,
     /// x86-64 C: write protos.h, dispatch.c and N unit_NNNN.c files balanced by compile cost (plus one unit per big function) instead of lifted.c.
     #[arg(long, default_value_t = 0)]
     shards: usize,
@@ -66,6 +69,16 @@ struct Args {
     top_unhandled: usize,
 }
 
+/// True when the file starts with the ELF magic.
+fn is_elf_file(p: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut h = [0u8; 4];
+    std::fs::File::open(p)
+        .and_then(|mut f| f.read_exact(&mut h))
+        .map(|()| x64::is_elf(&h))
+        .unwrap_or(false)
+}
+
 fn main() -> Result<()> {
     let a = Args::parse();
     let t0 = Instant::now();
@@ -79,6 +92,8 @@ fn main() -> Result<()> {
     let is_x64 = prog.arch == Arch::X86_64;
     let abi = if a.conservative_abi {
         AbiConfig::conservative()
+    } else if is_x64 && is_elf_file(&a.binary) {
+        x64::sysv_abi(false, a.sysv_strict)
     } else if is_x64 {
         x64::win64_abi(false)
     } else {

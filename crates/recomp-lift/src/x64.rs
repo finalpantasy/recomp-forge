@@ -39,6 +39,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "x64_sse.rs"]
 mod sse;
+#[path = "x64_x87.rs"]
+mod x87;
 
 pub const RAX: u8 = 0;
 pub const RCX: u8 = 1;
@@ -65,6 +67,13 @@ pub const MXCSR: u8 = 55;
 /// emits a read as `rf_seg_base(r, 0)` (FS) or `rf_seg_base(r, 1)` (GS); the runtime (the HLE layer) owns the value.
 pub const FS_BASE: u8 = 56;
 pub const GS_BASE: u8 = 57;
+/// x87 register stack, logical order: `X87_ST0 + i` is ST(i), each an f64 bit pattern (a push or pop moves all eight, so
+/// the stack needs no TOP-relative indexing). Extended precision is not modelled: values keep 53 mantissa bits.
+pub const X87_ST0: u8 = 58;
+/// x87 TOP-of-stack field (0..7), kept only so FNSTSW can report it; it moves with every push and pop.
+pub const X87_TOP: u8 = 66;
+/// x87 status word without TOP: condition codes C0 (bit 8), C1 (9), C2 (10) and C3 (14).
+pub const X87_SW: u8 = 67;
 /// `Op::Unhandled` word that marks a lifted `cpuid`: the C backend emits `rf_cpuid(r)` for it. (The bytes `0F A2 0F A2`
 /// are two cpuids, so no instruction that is still unhandled can carry this word.)
 pub const CPUID_WORD: u32 = 0xA20F_A20F;
@@ -98,7 +107,54 @@ pub fn win64_abi(flags_live_out: bool) -> AbiConfig {
             | xmm(6..=15)
             | regs([MXCSR])
             | if flags_live_out { flags } else { 0 },
+        red_zone: 0,
     }
+}
+
+/// System V AMD64 liveness model (ELF inputs).
+///
+/// A call reads the argument registers rdi, rsi, rdx, rcx, r8, r9 and xmm0-7, rax (al is the
+/// number of vector registers a variadic callee may read), r10 (static chain), rsp, mxcsr and
+/// the x87 stack. A return reads rax:rdx and xmm0:xmm1 (results), ST0 (long double) and the
+/// callee-saved rbx, rbp, r12-r15, plus rsp and rip. Callee-saved registers are never
+/// clobbered by a call. The 128-byte red zone below rsp is recorded in `red_zone`.
+///
+/// `strict_clobbers == false` (the CLI default for ELF) clobbers only the flags at a call:
+/// GCC's `-fipa-ra` keeps values in caller-saved registers across calls to functions whose real
+/// clobber set is smaller, so dropping a write to rcx or xmm3 before a call could be wrong.
+/// `true` applies the textbook rule (rax, rcx, rdx, rsi, rdi, r8-r11, xmm0-15 and the x87
+/// stack clobbered) and removes more dead writes.
+pub fn sysv_abi(flags_live_out: bool, strict_clobbers: bool) -> AbiConfig {
+    let g = |l: &[u8]| regs(l.iter().copied());
+    let flags = regs(CF..=OF);
+    let xmm =
+        |r: std::ops::RangeInclusive<u32>| regs(r.flat_map(|n| [xreg(n, false), xreg(n, true)]));
+    let st = regs(X87_ST0..X87_ST0 + 8);
+    // rdi=7 rsi=6 rdx=2 rcx=1 r8 r9 rax=0 (al) r10 rsp=4
+    let args = g(&[7, 6, 2, 1, 8, 9, 0, 10, 4]);
+    // rbx=3 rbp=5 r12..r15 rsp=4 rip
+    let saved = g(&[3, 5, 12, 13, 14, 15, 4, RIP]);
+    let clobbered = if strict_clobbers {
+        g(&[0, 1, 2, 6, 7, 8, 9, 10, 11]) | xmm(0..=15) | st
+    } else {
+        0
+    };
+    AbiConfig {
+        call_uses: args | xmm(0..=7) | regs([MXCSR]) | st | saved,
+        call_defs: flags | clobbered,
+        ret_uses: g(&[0, 2])
+            | saved
+            | xmm(0..=1)
+            | regs([X87_ST0, MXCSR])
+            | if flags_live_out { flags } else { 0 },
+        red_zone: 128,
+    }
+}
+
+/// True when `bytes` start with the ELF magic: the CLI picks [`sysv_abi`] for these and
+/// [`win64_abi`] otherwise (the crate sees only x86-64 ELF and PE images).
+pub fn is_elf(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x7fELF")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -674,6 +730,28 @@ impl Xb {
             | M::Lfence
             | M::Mfence
             | M::Sfence => {}
+            M::Shlx | M::Shrx => {
+                // BMI2 (Intel SDM vol. 2): dest = src << (count mod width) or src >> (count mod width);
+                // the count register is operand 2 and no flag changes.
+                if n != 3 {
+                    return None;
+                }
+                let d = self.opnd(ins, 0)?;
+                let bits = osize(d, ins)?;
+                let s = self.opnd(ins, 1)?;
+                let c = self.opnd(ins, 2)?;
+                let v = self.read(s, bits);
+                let c = self.read(c, bits);
+                let c = self.and(c, (bits - 1) as u64);
+                let op = if mn == M::Shlx { BinOp::Shl } else { BinOp::Lshr };
+                let r = self.bin(op, v, c);
+                let r = self.and(r, mask(bits));
+                self.write(d, r);
+            }
+            M::Fld | M::Fld1 | M::Fldz | M::Fst | M::Fstp | M::Fxch | M::Fnstsw | M::Fstsw
+            | M::Fprem | M::Fucomip | M::Fcomip | M::Fucomi | M::Fcomi | M::Fistp | M::Fisttp => {
+                self.x87(ins)?;
+            }
             M::Cpuid => {
                 self.push(Op::Unhandled {
                     addr: ins.ip(),
@@ -1568,7 +1646,7 @@ pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
             insns += 1;
             let word = word_at(img, last);
             let before = xb.insts.len();
-            if ins.mnemonic() == Mnemonic::Int3 {
+            if matches!(ins.mnemonic(), Mnemonic::Int3 | Mnemonic::Ud2) {
                 let mut text = String::new();
                 fmt.format(&ins, &mut text);
                 asm.insert(last, text);
@@ -1662,6 +1740,13 @@ pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
 /// for rip-relative), immediates by their encoded width, branch targets as addresses. The
 /// decoder cross-check compares this with iced-x86's formatter.
 pub fn render_operands(ins: &Instruction) -> Option<String> {
+    // x87 memory forms print an implicit `st` operand that iced keeps out of op_count.
+    if matches!(
+        ins.mnemonic(),
+        Mnemonic::Fld | Mnemonic::Fst | Mnemonic::Fstp | Mnemonic::Fistp | Mnemonic::Fisttp
+    ) {
+        return None;
+    }
     if matches!(ins.code(), Code::Nopw | Code::Nopd | Code::Nopq) {
         return None; // printed as `xchg ax, ax` style aliases: no operands of ours
     }
