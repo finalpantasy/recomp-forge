@@ -135,7 +135,7 @@ fn sync_to_guest(rt: &Runtime, p: *mut Proxy) {
 
 static WRAPPED: Mutex<Vec<(usize, u64, u64, u64)>> = Mutex::new(Vec::new());
 
-fn wrap(rt: &Arc<Runtime>, native: u64, version: u64) -> u64 {
+pub(crate) fn wrap(rt: &Arc<Runtime>, native: u64, version: u64) -> u64 {
     if native == 0 {
         return 0;
     }
@@ -177,7 +177,16 @@ pub fn bind_slots(rt: &Arc<Runtime>) {
 /// to 5 integer-class arguments after `this` and 4 stack slots are forwarded as 64-bit values;
 /// guest pointers are translated, floats are not forwarded (see the report).
 pub fn slot(rt: &Arc<Runtime>, r: &mut Regs, k: usize) {
-    let this = r.gpr[RDI];
+    // Itanium passes the hidden return pointer of a struct return before `this`.
+    let id = Arc::as_ptr(rt) as usize;
+    let this = {
+        let w = WRAPPED.lock().unwrap();
+        if w.iter().any(|e| e.0 == id && e.2 == r.gpr[RDI]) {
+            r.gpr[RDI]
+        } else {
+            r.gpr[RSI]
+        }
+    };
     let native = rt.mem.read_u64(this + 8);
     let t = rt.mem.read_u64(this + 16);
     if t != u64::MAX && crate::steam_if::forward(rt, r, t as usize, k) {
@@ -261,7 +270,7 @@ pub fn try_special(rt: &Arc<Runtime>, r: &mut Regs, row: &Row, n: usize) -> bool
 
 /// Method table index for the interface version string the guest passed (u64::MAX: unknown, the
 /// proxy then forwards integer-class arguments only).
-fn version_of(rt: &Runtime, guest_str: u64) -> u64 {
+pub(crate) fn version_of(rt: &Runtime, guest_str: u64) -> u64 {
     let s = rt.mem.cstr(guest_str).unwrap_or_default();
     crate::steam_if::lookup(&String::from_utf8_lossy(&s)).map_or(u64::MAX, |i| i as u64)
 }

@@ -23,7 +23,7 @@ enum Sh {
     Pd,
 }
 
-fn xd(ins: &Instruction, i: u32) -> Option<u32> {
+pub(super) fn xd(ins: &Instruction, i: u32) -> Option<u32> {
     if ins.op_kind(i) != OpKind::Register || !ins.op_register(i).is_xmm() {
         return None;
     }
@@ -92,18 +92,18 @@ impl Xb {
         Val::T(dst)
     }
 
-    fn xget(&mut self, n: u32) -> V2 {
+    pub(super) fn xget(&mut self, n: u32) -> V2 {
         (self.rd(xreg(n, false)), self.rd(xreg(n, true)))
     }
 
-    fn xset(&mut self, n: u32, v: V2) {
+    pub(super) fn xset(&mut self, n: u32, v: V2) {
         self.wr(xreg(n, false), v.0);
         self.wr(xreg(n, true), v.1);
     }
 
     /// Operand `i` as 128 bits: an xmm register, a general register or a memory operand
     /// (1..8 bytes zero-extended, or 16 bytes).
-    fn xsrc(&mut self, ins: &Instruction, i: u32) -> Option<V2> {
+    pub(super) fn xsrc(&mut self, ins: &Instruction, i: u32) -> Option<V2> {
         match ins.op_kind(i) {
             OpKind::Register => {
                 if let Some(n) = xd(ins, i) {
@@ -133,7 +133,7 @@ impl Xb {
     }
 
     /// Store to the memory operand (its size: 4, 8 or 16 bytes).
-    fn xstore(&mut self, ins: &Instruction, v: V2) -> Option<()> {
+    pub(super) fn xstore(&mut self, ins: &Instruction, v: V2) -> Option<()> {
         let a = self.ea(ins)?;
         match ins.memory_size().size() {
             s @ (1 | 2 | 4 | 8) => self.store(a, v.0, s as u8),
@@ -148,7 +148,7 @@ impl Xb {
     }
 
     /// Lane `i` (of width `bits`) of a 128-bit value, zero-extended.
-    fn lane(&mut self, v: V2, i: u32, bits: u32) -> Val {
+    pub(super) fn lane(&mut self, v: V2, i: u32, bits: u32) -> Val {
         let per = 64 / bits;
         let half = if i / per == 0 { v.0 } else { v.1 };
         let x = self.shr(half, (i % per) * bits);
@@ -156,7 +156,7 @@ impl Xb {
     }
 
     /// 128-bit value from lanes of width `bits` (each already within `bits`).
-    fn pack(&mut self, l: &[Val], bits: u32) -> V2 {
+    pub(super) fn pack(&mut self, l: &[Val], bits: u32) -> V2 {
         let per = (64 / bits) as usize;
         let half = |s: &mut Self, part: &[Val]| {
             let mut acc = part[0];
@@ -171,7 +171,7 @@ impl Xb {
         (lo, hi)
     }
 
-    fn lanes2(&mut self, a: V2, b: V2, bits: u32, f: impl Fn(&mut Self, Val, Val) -> Val) -> V2 {
+    pub(super) fn lanes2(&mut self, a: V2, b: V2, bits: u32, f: impl Fn(&mut Self, Val, Val) -> Val) -> V2 {
         let mut out = vec![];
         for i in 0..128 / bits {
             let x = self.lane(a, i, bits);
@@ -200,7 +200,7 @@ impl Xb {
         self.wr(xreg(d, false), v);
     }
 
-    fn write_gpr(&mut self, ins: &Instruction, i: u32, v: Val) -> Option<()> {
+    pub(super) fn write_gpr(&mut self, ins: &Instruction, i: u32, v: Val) -> Option<()> {
         let (g, b, h) = gpr(ins.op_register(i))?;
         if h || b < 32 {
             return None;
@@ -313,7 +313,8 @@ impl Xb {
             | M::Lddqu
             | M::Movntps
             | M::Movntpd
-            | M::Movntdq => {
+            | M::Movntdq
+            | M::Movntdqa => {
                 let v = self.xsrc(ins, 1)?;
                 if mem0 {
                     self.xstore(ins, v)?;
@@ -1029,7 +1030,7 @@ impl Xb {
                 let v = self.rd(MXCSR);
                 self.store(a, v, 4);
             }
-            _ => return None,
+            _ => return self.ext_sse(ins),
         }
         Some(())
     }

@@ -39,6 +39,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "x64_sse.rs"]
 mod sse;
+#[path = "x64_ext.rs"]
+mod ext;
 #[path = "x64_x87.rs"]
 mod x87;
 
@@ -1556,7 +1558,7 @@ impl Xb {
                     self.split_to(Term::Jump(head), 5, exit);
                 }
             }
-            _ => return None,
+            _ => return self.ext_gpr(ins),
         }
         Some(Flow::Next)
     }
@@ -1831,7 +1833,7 @@ pub fn render_operands(ins: &Instruction) -> Option<String> {
     // x87 memory forms print an implicit `st` operand that iced keeps out of op_count.
     if matches!(
         ins.mnemonic(),
-        Mnemonic::Fld | Mnemonic::Fst | Mnemonic::Fstp | Mnemonic::Fistp | Mnemonic::Fisttp
+        Mnemonic::Xlatb | Mnemonic::Fld | Mnemonic::Fst | Mnemonic::Fstp | Mnemonic::Fistp | Mnemonic::Fisttp
     ) {
         return None;
     }
