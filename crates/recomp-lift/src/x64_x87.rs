@@ -5,7 +5,7 @@
 //! Model: the register stack is eight IR registers in logical order ([`X87_ST0`] + i is ST(i)),
 //! so a push or pop moves all eight and no TOP-relative indexing is needed; TOP itself is kept
 //! in [`X87_TOP`] for FNSTSW. Values are f64 bit patterns: the 64-bit extended mantissa is not
-//! modelled, and the 80-bit memory forms (`fld tbyte`, `fstp tbyte`) stay unhandled. The control
+//! modelled, and the 80-bit memory forms convert to and from f64 (mantissa truncated, extended-only values flushed). The control
 //! word is assumed to be the reset value 0x037F (round to nearest even, exceptions masked); stack
 //! faults, tag words and exception flags are not modelled. FUCOMI and FCOMI share one lifting
 //! (they differ only in the QNaN exception).
@@ -50,6 +50,55 @@ impl Xb {
         self.wr(X87_SW, sw);
     }
 
+    /// FLD m80: 80-bit extended to the f64 stack format (truncating the mantissa, flushing
+    /// extended values below the f64 normal range to a signed zero).
+    fn ext80_to_f64(&mut self, a: Val) -> Val {
+        let mant = self.load(a, 8);
+        let a2 = self.add(a, Val::C(8));
+        let se = self.load(a2, 2);
+        let sign = self.bit(se, 15);
+        let sign = self.shl(sign, 63);
+        let e = self.and(se, 0x7fff);
+        let frac = self.and(mant, 0x7fff_ffff_ffff_ffff);
+        let frac = self.shr(frac, 11);
+        // rebias: e - 16383 + 1023 = e - 15360
+        let e64 = self.sub(e, Val::C(15360));
+        let eshift = self.shl(e64, 52);
+        let normal = self.or(eshift, frac);
+        // e64 is a wrapped negative when e < 15360 (underflow) and >= 0x7ff on overflow.
+        let under = self.cmp(CmpOp::Ult, W64, e, Val::C(15361));
+        let over = self.cmp(CmpOp::Ugt, W64, e64, Val::C(0x7fe));
+        let special = self.cmp(CmpOp::Eq, W64, e, Val::C(0x7fff));
+        let inf = self.or(Val::C(0x7ff0_0000_0000_0000), frac);
+        let inf = self.sel(special, inf, Val::C(0x7ff0_0000_0000_0000));
+        let v = self.sel(over, inf, normal);
+        let v = self.sel(under, Val::C(0), v);
+        // e == 0x7fff keeps its payload even though e64 is out of range
+        let v = self.sel(special, inf, v);
+        self.or(v, sign)
+    }
+
+    /// FSTP m80: f64 bit pattern to 80-bit extended, stored at `a`.
+    fn f64_to_ext80(&mut self, a: Val, v: Val) {
+        let sign = self.shr(v, 63);
+        let e = self.shr(v, 52);
+        let e = self.and(e, 0x7ff);
+        let frac = self.and(v, 0x000f_ffff_ffff_ffff);
+        let m = self.shl(frac, 11);
+        let m = self.or(m, Val::C(1 << 63));
+        let e80 = self.add(e, Val::C(15360));
+        let is0 = self.cmp(CmpOp::Eq, W64, e, Val::C(0));
+        let isx = self.cmp(CmpOp::Eq, W64, e, Val::C(0x7ff));
+        let e80 = self.sel(isx, Val::C(0x7fff), e80);
+        let e80 = self.sel(is0, Val::C(0), e80);
+        let m = self.sel(is0, Val::C(0), m);
+        let s = self.shl(sign, 15);
+        let se = self.or(s, e80);
+        self.store(a, m, 8);
+        let a2 = self.add(a, Val::C(8));
+        self.store(a2, se, 2);
+    }
+
     fn st_index(ins: &Instruction, i: u32) -> Option<u8> {
         if ins.op_kind(i) != OpKind::Register {
             return None;
@@ -76,6 +125,7 @@ impl Xb {
                             self.fpop(FpOp::Cvt, FTy::D, x, z, z)
                         }
                         8 => self.load(a, 8),
+                        10 => self.ext80_to_f64(a),
                         _ => return None,
                     }
                 } else {
@@ -96,6 +146,7 @@ impl Xb {
                             self.store(a, x, 4);
                         }
                         8 => self.store(a, v, 8),
+                        10 => self.f64_to_ext80(a, v),
                         _ => return None,
                     }
                 } else {

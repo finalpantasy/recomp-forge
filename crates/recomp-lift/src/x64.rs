@@ -77,6 +77,8 @@ pub const X87_SW: u8 = 67;
 /// `Op::Unhandled` word that marks a lifted `cpuid`: the C backend emits `rf_cpuid(r)` for it. (The bytes `0F A2 0F A2`
 /// are two cpuids, so no instruction that is still unhandled can carry this word.)
 pub const CPUID_WORD: u32 = 0xA20F_A20F;
+/// `Op::Unhandled` word that marks a lifted `syscall`: the C backend emits `rf_syscall(r)` (bytes `0F 05 0F 05`).
+pub const SYSCALL_WORD: u32 = 0x050F_050F;
 
 /// IR register of the low (`hi == false`) or high half of xmm<n>.
 pub fn xreg(n: u32, hi: bool) -> u8 {
@@ -751,6 +753,30 @@ impl Xb {
             M::Fld | M::Fld1 | M::Fldz | M::Fst | M::Fstp | M::Fxch | M::Fnstsw | M::Fstsw
             | M::Fprem | M::Fucomip | M::Fcomip | M::Fucomi | M::Fcomi | M::Fistp | M::Fisttp => {
                 self.x87(ins)?;
+            }
+            M::Syscall => {
+                self.push(Op::Unhandled {
+                    addr: ins.ip(),
+                    word: SYSCALL_WORD,
+                });
+            }
+            M::Cld => {}
+            M::Sahf => {
+                let a = self.rd(RAX);
+                let ah = self.shr(a, 8);
+                for (flag, bit) in [(CF, 0), (PF, 2), (AF, 4), (ZF, 6), (SF, 7)] {
+                    let b = self.bit(ah, bit);
+                    self.wr(flag, b);
+                }
+            }
+            M::Lahf => {
+                let mut acc = Val::C(2);
+                for (flag, bit) in [(CF, 0), (PF, 2), (AF, 4), (ZF, 6), (SF, 7)] {
+                    let f = self.rd(flag);
+                    let f = self.shl(f, bit);
+                    acc = self.or(acc, f);
+                }
+                self.write(O::R(0, 8, true), acc);
             }
             M::Cpuid => {
                 self.push(Op::Unhandled {
