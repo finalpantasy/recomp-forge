@@ -278,9 +278,15 @@ pub fn lookup(name: &str) -> Option<HostFn> {
 /// Commands that need more than argument forwarding. Returns true when handled.
 pub fn special(rt: &Arc<Runtime>, r: &mut Regs, name: &str, target: usize) -> bool {
     match name {
-        // Callback is a guest function pointer; the driver cannot call it.
-        "glDebugMessageCallback" => {
-            rt.log("glDebugMessageCallback ignored (guest callback)");
+        // The callback is a guest function: the driver gets a host trampoline whose user pointer
+        // is a record holding the guest function and the guest's own `userParam`.
+        "glDebugMessageCallback" | "glDebugMessageCallbackARB" => {
+            let (cbk, user) = (r.arg(0), r.arg(1));
+            let (f, rec) = if cbk == 0 { (0, 0) } else { (crate::cb::gl_debug_tramp as *const () as usize as u64, crate::cb::gl_debug_record(rt, cbk, user)) };
+            let mut a = [0u64; pool::SLOTS];
+            a[0] = f;
+            a[1] = rec;
+            unsafe { pool::call_win64(target, &a, false) };
             r.set_ret(0);
             true
         }
@@ -301,16 +307,38 @@ pub fn special(rt: &Arc<Runtime>, r: &mut Regs, name: &str, target: usize) -> bo
             r.set_ret(g);
             true
         }
-        "glShaderSource" | "glCreateShaderProgramv" if rt.mem.ptr(rt.mem.guest_base, 1).map(|p| p as u64) != Some(rt.mem.guest_base) => {
-            // not identity mapped: the strings array holds guest pointers
-            let mut a = pool::read_args(rt, r, "");
-            let (count, arr) = (a[1] as usize, r.arg(2));
-            let host: Vec<u64> = (0..count.min(256)).map(|i| pool::to_host(rt, rt.mem.read_u64(arr + 8 * i as u64))).collect();
-            a[2] = host.as_ptr() as u64;
-            let ret = unsafe { pool::call_win64(target, &a, false) };
-            r.set_ret(ret);
-            true
-        }
+        _ if !crate::cb::identity(rt) => special_translated(rt, r, name, target),
         _ => false,
     }
+}
+
+/// `(count argument, array-of-pointers argument)` of commands that take an array of guest pointers.
+fn pointer_array(name: &str) -> Option<(usize, usize)> {
+    Some(match name {
+        "glShaderSource" | "glCreateShaderProgramv" | "glTransformFeedbackVaryings" | "glGetUniformIndices" => (1, 2),
+        "glMultiDrawElements" | "glMultiDrawElementsBaseVertex" => (4, 3),
+        _ => return None,
+    })
+}
+
+/// Commands with nested guest pointers or mapped memory, when guest and host addresses differ.
+fn special_translated(rt: &Arc<Runtime>, r: &mut Regs, name: &str, target: usize) -> bool {
+    let mut a = pool::read_args(rt, r, "");
+    let raw = [r.arg(0), r.arg(1), r.arg(2), r.arg(3), r.arg(4), r.arg(5)];
+    if let Some(v) = crate::glmap::special(rt, name, target, &a, &raw) {
+        r.set_ret(v);
+        return true;
+    }
+    let Some((ci, ai)) = pointer_array(name) else { return false };
+    let (count, arr) = (a[ci] as usize & 0xFFFF_FFFF, raw_arg(rt, r, ai));
+    let host: Vec<u64> = (0..count.min(4096)).map(|i| pool::to_host(rt, rt.mem.read_u64(arr + 8 * i as u64))).collect();
+    a[ai] = host.as_ptr() as u64;
+    let ret = unsafe { pool::call_win64(target, &a, false) };
+    r.set_ret(ret);
+    true
+}
+
+/// Guest value of integer argument `i` (register or stack), untranslated.
+fn raw_arg(rt: &Runtime, r: &Regs, i: usize) -> u64 {
+    if i < 6 { r.arg(i) } else { rt.mem.read_u64(r.rsp() + 8 + 8 * (i as u64 - 6)) }
 }

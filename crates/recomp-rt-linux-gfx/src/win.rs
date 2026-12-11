@@ -84,6 +84,7 @@ extern "system" {
     pub fn MapVirtualKeyW(code: u32, ty: u32) -> u32;
     pub fn ToUnicode(vk: u32, scan: u32, state: *const u8, buf: *mut u16, n: i32, flags: u32) -> i32;
     pub fn SetWindowLongPtrW(h: HWND, idx: i32, v: isize) -> isize;
+    pub fn GetWindowLongPtrW(h: HWND, idx: i32) -> isize;
     pub fn GetTickCount() -> u32;
 }
 #[link(name = "gdi32")]

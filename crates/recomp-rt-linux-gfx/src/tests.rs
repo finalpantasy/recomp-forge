@@ -31,11 +31,45 @@ fn build_elf() -> Vec<u8> {
 
 /// Guest predicate for XCheckIfEvent: accepts events whose type equals `arg` (rdx).
 struct Guest;
+const DEBUG_CB: u64 = BASE + 0x1200;
+const ALLOC_CB: u64 = BASE + 0x1300;
+const FREE_CB: u64 = BASE + 0x1400;
+const REALLOC_CB: u64 = BASE + 0x1500;
+static DBG: std::sync::Mutex<Vec<(u64, u64, String, u64)>> = std::sync::Mutex::new(Vec::new());
+static FREED: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
 impl Dispatch for Guest {
     fn call(&self, rt: &Arc<Runtime>, r: &mut Regs, target: u64) {
-        assert_eq!(target, PRED);
-        let ty = rt.mem.read_u32(r.arg(1)) as u64;
-        r.set_ret((ty == r.arg(2)) as u64);
+        match target {
+            PRED => {
+                let ty = rt.mem.read_u32(r.arg(1)) as u64;
+                r.set_ret((ty == r.arg(2)) as u64);
+            }
+            DEBUG_CB => {
+                // every pointer the callback sees must be a guest address
+                assert!(rt.mem.contains(r.arg(5), 1), "message pointer is not a guest address");
+                let msg = String::from_utf8_lossy(&rt.mem.cstr(r.arg(5)).unwrap()).into_owned();
+                let user = rt.mem.read_u64(r.rsp() + 8);
+                DBG.lock().unwrap().push((r.arg(0), r.arg(3), msg, user));
+            }
+            ALLOC_CB => {
+                // 16-byte header holds the size so reallocation can copy
+                let p = rt.heap_alloc(r.arg(1) + 16, 16);
+                rt.mem.write_u64(p, r.arg(1));
+                r.set_ret(p + 16);
+            }
+            REALLOC_CB => {
+                let p = rt.heap_alloc(r.arg(2) + 16, 16);
+                rt.mem.write_u64(p, r.arg(2));
+                if r.arg(1) != 0 {
+                    let n = rt.mem.read_u64(r.arg(1) - 16).min(r.arg(2));
+                    let old = rt.mem.read_vec(r.arg(1), n as usize).unwrap();
+                    rt.mem.write(p + 16, &old);
+                }
+                r.set_ret(p + 16);
+            }
+            FREE_CB => FREED.lock().unwrap().push(r.arg(1)),
+            t => panic!("unexpected guest call {t:#x}"),
+        }
     }
 }
 
@@ -224,4 +258,191 @@ fn glx_context_on_wgl_forwards_float_and_string_calls() {
     call(&rt, &mut r, "glXMakeCurrent", &[dpy, 0, 0]);
     call(&rt, &mut r, "glXDestroyContext", &[dpy, ctx]);
     call(&rt, &mut r, "XDestroyWindow", &[dpy, win]);
+}
+
+// ---- guest and host addresses differ -------------------------------------------------------
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn VirtualAlloc(p: *mut std::ffi::c_void, n: usize, ty: u32, prot: u32) -> *mut std::ffi::c_void;
+}
+
+/// Runtime whose guest range is not at the same address in the host (the image address is taken
+/// before the runtime reserves it).
+fn setup_offset() -> (Arc<Runtime>, Regs) {
+    unsafe { VirtualAlloc(BASE as *mut _, 80 << 20, 0x2000, 4) }; // MEM_RESERVE; leaked on purpose
+    let (rt, r) = setup();
+    assert!(!crate::cb::identity(&rt), "guest range must be offset from the host range");
+    (rt, r)
+}
+
+fn gl_context(rt: &Arc<Runtime>, r: &mut Regs, debug: bool) -> (u64, u64, u64) {
+    let (dpy, win) = open_window(rt, r);
+    let attribs = rt.mem.arena_alloc(64, 8).unwrap();
+    for (i, v) in [0x2091u32, 4, 0x2092, 3, 0x2094, if debug { 4 } else { 0 }, 0, 0].iter().enumerate() {
+        rt.mem.write_u32(attribs + 4 * i as u64, *v);
+    }
+    let ctx = call(rt, r, "glXCreateContextAttribsARB", &[dpy, 0, 0, 1, attribs]);
+    assert_eq!(call(rt, r, "glXMakeCurrent", &[dpy, win, ctx]), 1, "make current");
+    (dpy, win, ctx)
+}
+
+#[test]
+fn offset_gl_map_buffer_range_write_and_read_back() {
+    let (rt, mut r) = setup_offset();
+    let (dpy, win, ctx) = gl_context(&rt, &mut r, false);
+    let id = rt.mem.arena_alloc(8, 8).unwrap();
+    call(&rt, &mut r, "glGenBuffers", &[1, id]);
+    let buf = rt.mem.read_u32(id) as u64;
+    assert_ne!(buf, 0);
+    const ARRAY: u64 = 0x8892;
+    call(&rt, &mut r, "glBindBuffer", &[ARRAY, buf]);
+    call(&rt, &mut r, "glBufferData", &[ARRAY, 64, 0, 0x88E4]);
+    // write: invalidate-range + write; the returned pointer is a guest address
+    let p = call(&rt, &mut r, "glMapBufferRange", &[ARRAY, 0, 64, 2 | 4]);
+    assert!(rt.mem.contains(p, 64), "map returned {p:#x}, not a guest address");
+    let pat: Vec<u8> = (0..64u8).map(|i| i.wrapping_mul(7).wrapping_add(3)).collect();
+    rt.mem.write(p, &pat);
+    assert_eq!(call(&rt, &mut r, "glUnmapBuffer", &[ARRAY]) & 0xFF, 1);
+    // the driver holds the bytes
+    let out = rt.mem.arena_alloc(64, 16).unwrap();
+    call(&rt, &mut r, "glGetBufferSubData", &[ARRAY, 0, 64, out]);
+    assert_eq!(rt.mem.read_vec(out, 64).unwrap(), pat, "driver side after unmap");
+    // read: a read mapping shows them in guest memory; glGetBufferPointerv reports the same guest address
+    let q = call(&rt, &mut r, "glMapBufferRange", &[ARRAY, 0, 64, 1]);
+    assert_eq!(rt.mem.read_vec(q, 64).unwrap(), pat, "read mapping");
+    let pp = rt.mem.arena_alloc(8, 8).unwrap();
+    call(&rt, &mut r, "glGetBufferPointerv", &[ARRAY, 0x88BD, pp]);
+    assert_eq!(rt.mem.read_u64(pp), q);
+    assert_eq!(call(&rt, &mut r, "glUnmapBuffer", &[ARRAY]) & 0xFF, 1);
+    // legacy glMapBuffer, read-write, with an explicit partial write kept
+    let m = call(&rt, &mut r, "glMapBuffer", &[ARRAY, 0x88BA]);
+    assert!(rt.mem.contains(m, 64));
+    assert_eq!(rt.mem.read_vec(m, 64).unwrap(), pat);
+    rt.mem.write(m + 8, &[0xEE; 8]);
+    call(&rt, &mut r, "glUnmapBuffer", &[ARRAY]);
+    call(&rt, &mut r, "glGetBufferSubData", &[ARRAY, 0, 64, out]);
+    let got = rt.mem.read_vec(out, 64).unwrap();
+    assert_eq!(&got[8..16], &[0xEE; 8]);
+    assert_eq!(&got[..8], &pat[..8]);
+    call(&rt, &mut r, "glXMakeCurrent", &[dpy, 0, 0]);
+    call(&rt, &mut r, "glXDestroyContext", &[dpy, ctx]);
+    call(&rt, &mut r, "XDestroyWindow", &[dpy, win]);
+}
+
+#[test]
+fn offset_gl_debug_message_callback_reaches_guest() {
+    let (rt, mut r) = setup_offset();
+    let (dpy, win, ctx) = gl_context(&rt, &mut r, true);
+    let user = gstr(&rt, "user-token"); // a guest pointer the driver must hand back untouched
+    call(&rt, &mut r, "glEnable", &[0x92E0]); // GL_DEBUG_OUTPUT
+    call(&rt, &mut r, "glEnable", &[0x8242]); // GL_DEBUG_OUTPUT_SYNCHRONOUS
+    call(&rt, &mut r, "glDebugMessageCallback", &[DEBUG_CB, user]);
+    let msg = gstr(&rt, "hello from guest");
+    call(&rt, &mut r, "glDebugMessageInsert", &[0x824A, 0x8251, 7, 0x826B, (-1i64) as u64, msg]);
+    let log = DBG.lock().unwrap().clone();
+    let hit = log.iter().find(|e| e.2 == "hello from guest").unwrap_or_else(|| panic!("callback never ran: {log:?}"));
+    assert_eq!((hit.0, hit.1, hit.3), (0x824A, 0x826B, user), "source, severity and the guest's own user pointer");
+    call(&rt, &mut r, "glXMakeCurrent", &[dpy, 0, 0]);
+    call(&rt, &mut r, "glXDestroyContext", &[dpy, ctx]);
+    call(&rt, &mut r, "XDestroyWindow", &[dpy, win]);
+}
+
+#[test]
+fn offset_x_set_wm_normal_hints_fixes_window_size() {
+    let (rt, mut r) = setup_offset();
+    let (dpy, win) = open_window(&rt, &mut r);
+    let hwnd = x11::hwnd_of(win).unwrap();
+    let style = |h| unsafe { GetWindowLongPtrW(h, -16) } as u32;
+    assert_ne!(style(hwnd) & 0x40000, 0, "resizable at first");
+    let hints = call(&rt, &mut r, "XAllocSizeHints", &[]);
+    rt.mem.write_u64(hints, 16 | 32); // PMinSize | PMaxSize
+    for (o, v) in [(24, 640u32), (28, 480), (32, 640), (36, 480)] {
+        rt.mem.write_u32(hints + o, v);
+    }
+    call(&rt, &mut r, "XSetWMNormalHints", &[dpy, win, hints]);
+    assert_eq!(style(hwnd) & (0x40000 | 0x10000), 0, "no thick frame or maximize box");
+    let mut rc = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut rc) };
+    assert_eq!((rc.right - rc.left, rc.bottom - rc.top), (640, 480));
+    assert_eq!(x11::size_of(win), Some((640, 480)));
+    // limits only: resizable again, and WM_GETMINMAXINFO reports the minimum track size
+    rt.mem.write_u64(hints, 16);
+    rt.mem.write_u32(hints + 24, 400);
+    rt.mem.write_u32(hints + 28, 300);
+    call(&rt, &mut r, "XSetWMNormalHints", &[dpy, win, hints]);
+    assert_ne!(style(hwnd) & 0x40000, 0, "resizable again");
+    let mut mm = [0i32; 10];
+    unsafe { SendMessageW(hwnd, 0x24, 0, mm.as_mut_ptr() as isize) };
+    assert!(mm[6] >= 400 && mm[7] >= 300, "min track {:?}", &mm[6..8]);
+    call(&rt, &mut r, "XDestroyWindow", &[dpy, win]);
+}
+
+#[test]
+fn offset_vulkan_pnext_chain_and_allocator_are_translated() {
+    use crate::vkxlate::Xlate;
+    let (rt, mut r) = setup_offset();
+    let w = |a: u64, o: u64, v: u64| rt.mem.write_u64(a + o, v);
+    // guest structures: instance info -> validation features -> unknown -> (end)
+    let unknown = rt.mem.arena_alloc(32, 8).unwrap();
+    rt.mem.write_u32(unknown, 9999);
+    let enabled = rt.mem.arena_alloc(8, 8).unwrap();
+    rt.mem.write_u32(enabled, 5);
+    let feats = rt.mem.arena_alloc(48, 8).unwrap();
+    rt.mem.write_u32(feats, 1000247000);
+    w(feats, 8, unknown);
+    rt.mem.write_u32(feats + 16, 1);
+    w(feats, 24, enabled);
+    let app = rt.mem.arena_alloc(48, 8).unwrap();
+    rt.mem.write_u32(app, 0);
+    w(app, 16, gstr(&rt, "guest-app"));
+    rt.mem.write_u32(app + 44, 1 << 22); // apiVersion 1.0
+    let names = rt.mem.arena_alloc(16, 8).unwrap();
+    w(names, 0, gstr(&rt, "VK_KHR_surface"));
+    w(names, 8, gstr(&rt, "VK_KHR_xlib_surface"));
+    let ci = rt.mem.arena_alloc(64, 8).unwrap();
+    rt.mem.write_u32(ci, 1);
+    w(ci, 8, feats);
+    w(ci, 24, app);
+    rt.mem.write_u32(ci + 48, 2);
+    w(ci, 56, names);
+    // translated copy: every pointer is a host pointer
+    let mut x = Xlate::new(&rt, true);
+    let h = x.structure(ci);
+    assert!(h != 0 && !rt.mem.contains(h, 1));
+    let hp = |p: u64, o: usize| unsafe { *((p as usize + o) as *const u64) };
+    let (hfeats, happ, hnames) = (hp(h, 8), hp(h, 24), hp(h, 56));
+    for p in [hfeats, happ, hnames, hp(happ, 16), hp(hfeats, 24)] {
+        assert!(p != 0 && !rt.mem.contains(p, 1), "{p:#x} still a guest address");
+    }
+    assert_eq!(unsafe { *(hfeats as *const u32) }, 1000247000);
+    assert_eq!(hp(hfeats, 8), 0, "unknown sType dropped from the chain");
+    assert_eq!(unsafe { *(hp(hfeats, 24) as *const u32) }, 5);
+    let cs = |p: u64| unsafe { std::ffi::CStr::from_ptr(p as *const _) }.to_str().unwrap().to_string();
+    assert_eq!(cs(hp(happ, 16)), "guest-app");
+    assert_eq!((cs(hp(hnames, 0)), cs(hp(hnames, 8))), ("VK_KHR_surface".into(), "VK_KHR_win32_surface".into()));
+    drop(x);
+    // allocator: guest function pointers become host trampolines with the user value preserved
+    let ga = rt.mem.arena_alloc(48, 8).unwrap();
+    for (i, v) in [0x55u64, ALLOC_CB, REALLOC_CB, FREE_CB, 0, 0].iter().enumerate() {
+        w(ga, 8 * i as u64, *v);
+    }
+    let ha = crate::cb::vk_allocator(&rt, ga);
+    assert!(ha != 0 && !rt.mem.contains(ha, 1));
+    let (user, alloc, free) = (hp(ha, 0), hp(ha, 8), hp(ha, 24));
+    assert_eq!(hp(ha, 32), 0);
+    let alloc: unsafe extern "system" fn(usize, usize, usize, u32) -> usize = unsafe { std::mem::transmute(alloc as usize) };
+    let free: unsafe extern "system" fn(usize, usize) = unsafe { std::mem::transmute(free as usize) };
+    let m = unsafe { alloc(user as usize, 128, 16, 1) } as u64;
+    assert_eq!(crate::cb::to_guest(&rt, m) & 0xF, 0);
+    assert!(rt.mem.ptr(crate::cb::to_guest(&rt, m), 128).map(|p| p as u64) == Some(m), "allocator result is a host pointer into guest memory");
+    unsafe { free(user as usize, m as usize) };
+    assert_eq!(FREED.lock().unwrap().last().copied(), Some(crate::cb::to_guest(&rt, m)), "free got a guest address");
+    // end to end through the real loader: chain, application info, extension remap, allocator
+    let out = rt.mem.arena_alloc(8, 8).unwrap();
+    let res = call(&rt, &mut r, "vkCreateInstance", &[ci, ga, out]) as u32 as i32;
+    assert_eq!(res, 0, "vkCreateInstance with a pNext chain");
+    let inst = rt.mem.read_u64(out);
+    assert_ne!(inst, 0);
+    call(&rt, &mut r, "vkDestroyInstance", &[inst, 0]);
 }
