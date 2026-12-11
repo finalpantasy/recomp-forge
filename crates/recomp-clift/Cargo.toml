@@ -1,0 +1,28 @@
+[package]
+name = "recomp-clift"
+description = "Experimental Cranelift backend for recomp-lift IR: machine code straight from the IR, no C"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "recomp-clift"
+path = "src/main.rs"
+
+[dependencies]
+recomp-core.workspace = true
+recomp-lift = { path = "../recomp-lift" }
+anyhow.workspace = true
+clap.workspace = true
+rand.workspace = true
+cranelift-codegen = "0.136"
+cranelift-frontend = "0.136"
+cranelift-module = "0.136"
+cranelift-jit = "0.136"
+cranelift-object = "0.136"
+cranelift-native = "0.136"
