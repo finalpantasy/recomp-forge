@@ -116,3 +116,82 @@ mod uni {
         assert_eq!(a.first_failure.unwrap().input, b.first_failure.unwrap().input);
     }
 }
+
+// ---- reusable UnicornRef and x86-64 float registers ----
+
+#[cfg(feature = "unicorn")]
+mod reuse {
+    use recomp_oracle::case::{ArgVal, Case};
+    use recomp_oracle::emu::{Reference, UnicornRef};
+    use recomp_oracle::fixtures::*;
+    use recomp_oracle::{GuestMem, GuestRegs};
+    use std::path::Path;
+
+    fn case(code: &str, abi: &str, args: &str, vret: usize) -> Case {
+        let t = case_toml("x86_64", abi, code, args, "\"data\"") + &format!("vret = {vret}\n");
+        Case::from_toml(&t, Path::new(".")).unwrap()
+    }
+    fn run(uc: &mut UnicornRef, c: &Case, input: &[ArgVal]) -> GuestRegs {
+        let input = input.to_vec();
+        let mut img = c.build_image(&input);
+        let mut regs = c.build_regs(&input, &mut img);
+        let mut mem = GuestMem { base: img.as_mut_ptr(), guest_base: c.span_base, size: c.span_size };
+        uc.run(&mut regs, &mut mem).unwrap();
+        regs
+    }
+    fn bytes(s: &str) -> Vec<u8> {
+        recomp_oracle::case::hex_decode(s).unwrap()
+    }
+
+    #[test]
+    fn reload_matches_fresh_instances() {
+        let ca = case(X64_ADD, "sysv64", ARGS_TWO, 0);
+        let cm = case(X64_MAX, "sysv64", ARGS_TWO, 0);
+        let mut shared = UnicornRef::new(&ca).unwrap();
+        for k in 0..6i64 {
+            let input = [ArgVal::Int(k * 37 - 90), ArgVal::Int(60 - k * 11)];
+            // add, then max, then add again in the same instance.
+            for (c, code) in [(&ca, X64_ADD), (&cm, X64_MAX), (&ca, X64_ADD)] {
+                shared.reload_code(&bytes(code), c.entry()).unwrap();
+                let got = run(&mut shared, c, &input);
+                let mut fresh = UnicornRef::new(c).unwrap();
+                let want = run(&mut fresh, c, &input);
+                assert_eq!(got, want, "code {code} input {k}");
+            }
+        }
+        // A longer function after a shorter one leaves no stale bytes behind.
+        let (a, b) = (-5i64, 9i64);
+        shared.reload_code(&bytes(X64_MAX), ca.entry()).unwrap();
+        let mut got = run(&mut shared, &cm, &[ArgVal::Int(a), ArgVal::Int(b)]);
+        assert_eq!(got.x64().rax as i64, b.max(a));
+    }
+
+    // movq rax,xmm0 ; ret      66 48 0f 7e c0 c3   (returns the bits of arg 0)
+    // addsd xmm0,xmm1 ; ret    f2 0f 58 c1 c3
+    #[test]
+    fn xmm_args_and_return_both_abis() {
+        for (abi, args) in [
+            ("win64", "[[arg]]\nkind = \"float\"\ndouble = true\n[[arg]]\nkind = \"float\"\ndouble = true\n"),
+            ("sysv64", "[[arg]]\nkind = \"float\"\ndouble = true\n[[arg]]\nkind = \"float\"\ndouble = true\n"),
+        ] {
+            let c = case("f20f58c1 c3", abi, args, 1);
+            let mut uc = UnicornRef::new(&c).unwrap();
+            let input = [ArgVal::Float(1.5f64.to_bits()), ArgVal::Float(2.25f64.to_bits())];
+            let r = run(&mut uc, &c, &input);
+            let GuestRegs::X64(x) = r else { unreachable!() };
+            assert_eq!(f64::from_bits(u64::from_le_bytes(x.xmm[0][..8].try_into().unwrap())), 3.75, "{abi}");
+        }
+        // Win64 is positional: (int, double) puts the double in xmm1; SysV puts it in xmm0.
+        let args = "[[arg]]\nkind = \"int\"\nvalue = 7\n[[arg]]\nkind = \"float\"\ndouble = true\n";
+        let input = [ArgVal::Int(7), ArgVal::Float(2.5f64.to_bits())];
+        let cw = case("c3", "win64", args, 0);
+        let mut uc = UnicornRef::new(&cw).unwrap();
+        let GuestRegs::X64(x) = run(&mut uc, &cw, &input) else { unreachable!() };
+        assert_eq!(&x.xmm[1][..8], &2.5f64.to_le_bytes());
+        assert_eq!(&x.xmm[0][..8], &[0u8; 8]);
+        let cs = case("c3", "sysv64", args, 0);
+        let mut uc = UnicornRef::new(&cs).unwrap();
+        let GuestRegs::X64(x) = run(&mut uc, &cs, &input) else { unreachable!() };
+        assert_eq!(&x.xmm[0][..8], &2.5f64.to_le_bytes());
+    }
+}
