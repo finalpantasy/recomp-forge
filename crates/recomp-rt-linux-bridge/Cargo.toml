@@ -1,0 +1,15 @@
+[package]
+name = "recomp-rt-linux-bridge"
+description = "Bridges FMOD and Steam imports of a recompiled Linux binary to the Windows DLLs already installed with the game (loaded at run time, never copied)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+recomp-rt-linux = { path = "../recomp-rt-linux" }
+anyhow.workspace = true
