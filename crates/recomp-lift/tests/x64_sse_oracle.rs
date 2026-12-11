@@ -121,7 +121,15 @@ fn flat_from(img: &Image, from: u64) -> Vec<u8> {
     out
 }
 
-fn run_level(level: &str, flags_live: bool, cc: &Path, oracle: &Path) -> Vec<String> {
+/// Mismatch lists of one build level: (lifted vs Unicorn, lifted vs native hardware, native vs Unicorn).
+struct Level {
+    unicorn: Vec<String>,
+    native: Vec<String>,
+    refs: Vec<String>,
+    native_ran: bool,
+}
+
+fn run_level(level: &str, flags_live: bool, cc: &Path, oracle: &Path) -> Level {
     let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("x64_sse_oracle_{level}"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("corpus.c"), CORPUS_C).unwrap();
@@ -188,7 +196,18 @@ fn run_level(level: &str, flags_live: bool, cc: &Path, oracle: &Path) -> Vec<Str
         .output()
         .unwrap();
     assert!(out.status.success(), "host build failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    // Second build WITHOUT RF_X86_X87_NAN: the shipped default, which follows hardware NaN selection.
+    let native_dll = dir.join("lifted_hw.dll");
+    let out = Command::new(cc)
+        .args(["-O2", "-Wall", "-Werror", "-shared", "-o"])
+        .arg(&native_dll)
+        .args(["lifted.c", "wrap.c"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "hardware-rule host build failed:\n{}", String::from_utf8_lossy(&out.stderr));
     let mut failed = vec![];
+    let mut lv = Level { unicorn: vec![], native: vec![], refs: vec![], native_ran: cfg!(all(windows, target_arch = "x86_64")) };
     for (name, flags) in names {
         let out = Command::new(oracle)
             .arg("run")
@@ -204,8 +223,32 @@ fn run_level(level: &str, flags_live: bool, cc: &Path, oracle: &Path) -> Vec<Str
         if !ok {
             failed.push(format!("--- -{level} {name}\n{}", err.lines().take(12).collect::<Vec<_>>().join("\n")));
         }
+        if lv.native_ran {
+            let out = Command::new(oracle)
+                .arg("run")
+                .arg(dir.join(format!("{name}.toml")))
+                .arg("--candidate")
+                .arg(&native_dll)
+                .args(["--symbol", &format!("w_{name}"), "--iters", "2000", "--seed", "11", "--ref", "native"])
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr).to_string();
+            let ok = out.status.success() && err.contains("all inputs matched") && err.contains("2000 inputs run, 0 skipped");
+            eprintln!("-{level} {name:<10} lifted vs native hardware: {}", if ok { "2000/2000 match" } else { "MISMATCH" });
+            if !ok {
+                lv.native.push(format!("--- -{level} {name} (native)\n{}", err.lines().take(14).collect::<Vec<_>>().join("\n")));
+            }
+            let out = Command::new(oracle).arg("compare-refs").arg(dir.join(format!("{name}.toml"))).args(["--iters", "2000", "--seed", "11"]).output().unwrap();
+            let err = String::from_utf8_lossy(&out.stderr).to_string();
+            let ok = out.status.success() && err.contains("2000 inputs run, 0 skipped");
+            eprintln!("-{level} {name:<10} native vs Unicorn: {}", if ok { "2000/2000 match" } else { "DIFFER" });
+            if !ok {
+                lv.refs.push(format!("--- -{level} {name} (native vs Unicorn)\n{}", err.lines().take(14).collect::<Vec<_>>().join("\n")));
+            }
+        }
     }
-    failed
+    lv.unicorn = failed;
+    lv
 }
 
 #[test]
@@ -220,9 +263,28 @@ fn x64_sse_lifted_c_matches_unicorn() {
         eprintln!("NOTE: recomp-oracle binary not found (build it next to this test or set RECOMP_ORACLE); skipping");
         return;
     };
-    let mut failed = run_level("O2", false, &cc, &oracle);
-    failed.extend(run_level("O1", true, &cc, &oracle));
+    let (o2, o1) = (run_level("O2", false, &cc, &oracle), run_level("O1", true, &cc, &oracle));
+    let native_ran = o2.native_ran;
+    let (mut failed, mut native, mut refs) = (o2.unicorn, o2.native, o2.refs);
+    failed.extend(o1.unicorn);
+    native.extend(o1.native);
+    refs.extend(o1.refs);
     eprintln!("x64 SSE oracle: {} cases x 2 builds, {} mismatching", cases().len(), failed.len());
+    if native_ran {
+        eprintln!("NATIVE: lifted vs native hardware: {} mismatching of {} (2 builds)", native.len(), 2 * cases().len());
+        eprintln!("NATIVE: native vs Unicorn: {} differing of {} (2 builds)", refs.len(), 2 * cases().len());
+        for r in &refs {
+            eprintln!("{r}");
+        }
+        // Findings, not lifter changes: rcpss/rcpps/rsqrtps return a vendor-specific approximation (the
+        // lifter matches the table Unicorn uses; this host CPU differs), and shld/shrd leave AF undefined.
+        const FINDINGS: [&str; 3] = ["rcp_ss", "ps_ops", "shld64"];
+        let (known, unknown): (Vec<_>, Vec<_>) = native.iter().partition(|m| FINDINGS.iter().any(|n| m.starts_with(&format!("--- -O1 {n} ")) || m.starts_with(&format!("--- -O2 {n} "))) || m.contains(" shrd32 "));
+        eprintln!("NATIVE: {} known findings (rcp/rsqrt estimates, undefined AF on shld/shrd), {} others", known.len(), unknown.len());
+        assert!(unknown.is_empty(), "{} functions differ from native hardware:\n{}", unknown.len(), unknown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n"));
+    } else {
+        eprintln!("NOTE: no native x86-64 Windows host; skipped the native-hardware pass");
+    }
     assert!(failed.is_empty(), "{} functions differ from Unicorn:\n{}", failed.len(), failed.join("\n"));
 }
 
