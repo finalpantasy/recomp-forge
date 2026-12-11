@@ -75,8 +75,11 @@ Record the name as you go (in your notes or the user's naming file), not in the 
    (`unhandled_at`).
 4. `coverage()` lists instruction mnemonics the lifter does not handle, with counts. A
    mnemonic with a few hundred uses that appears near the crash is the first suspect.
-5. Upcoming: `recomp-triage crash` will read a crash report and do steps 2 and 3. Until that
-   crate lands, do them by hand as above.
+5. Shortcut: `recomp-triage crash work/boot.log --map lifted.map --program program.json --elf <binary>`
+   does steps 2 and 3 in one go (lifted function, guest function, nearest guest instruction, last
+   imports, the game log's last error). `recomp-triage hang` finds loops, `recomp-triage where`
+   describes one function. The loader's `guest rip` / `guest regs` lines are from the last import
+   call, which may be on another thread.
 
 Stop after three failed attempts at one step and report what was tried.
 

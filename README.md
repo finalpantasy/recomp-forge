@@ -9,7 +9,7 @@
 [![Targets](https://img.shields.io/badge/guest-x86--64%20%7C%20x86%20%7C%20AArch64-informational.svg)](#crates)
 [![Status](https://img.shields.io/badge/ATS%201.62-boots%2C%20no%20window%20yet-yellow.svg)](#status)
 
-[Status](#status) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Compared with other tools](#compared-with-other-tools) · [Crates](#crates) · [Scope and legal](#scope-and-legal) · [FAQ](#faq)
+[Status](#status) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Compared with other tools](#compared-with-other-tools) · [Crates](#crates) · [AI agents](#use-it-from-an-ai-agent) · [Scope and legal](#scope-and-legal) · [FAQ](#faq)
 
 </div>
 
@@ -121,6 +121,26 @@ flowchart LR
    machine code in Unicorn and ranks every mismatch; `recomp-trace` finds the first divergence
    between a recompiled run and an emulator run.
 
+## Use it from an AI agent
+
+`recomp-mcp` is an MCP server over the analysis and lifting crates, so Claude Code or any MCP
+client can query a binary directly: open a binary, build its CFG, and ask for a function's
+callers, callees, strings and constants, cross-references, disassembly, the lifted C of one
+function, RTTI classes, or the instructions the lifter does not handle. Lists are paged and
+every tool returns compact JSON.
+
+```sh
+cargo build --release -p recomp-mcp
+claude mcp add recomp-forge -- target/release/recomp-mcp
+```
+
+On the 161,750-function ATS binary, opening takes 38 ms, a repeat `function_info` 0.3 ms and
+`lift_function` 2 ms. Tool reference: [docs/mcp.md](docs/mcp.md).
+
+[`skills/recomp-forge/SKILL.md`](skills/recomp-forge/SKILL.md) is an agent skill that teaches
+the workflow: run the pipeline, name an unknown function from its strings, RTTI class and
+callers, and triage a boot stop with `recomp-triage`.
+
 ## Compared with other tools
 
 | Tool | Approach | Output runs as a native program | Guest | Whole-game scale |
@@ -170,6 +190,10 @@ What recomp-forge adds:
 | `recomp-rt-linux` | Guest memory, TLS, threads, libc, pthreads, stdio, files through a path map, syscalls, setjmp / longjmp, signals |
 | `recomp-rt-linux-gfx` | X11 to Win32 windows and input, GLX to WGL, `dlopen`ed GL and Vulkan forwarded to the Windows drivers |
 | `recomp-rt-linux-bridge` | FMOD and Steam API calls forwarded to the Windows DLLs in your own install; `steam-gen` builds method tables from Steamworks SDK headers you supply |
+| **Tooling** | |
+| `recomp-mcp` | MCP server: functions, xrefs, strings, constants, disassembly, lifted C, RTTI and coverage for AI agents |
+| `recomp-triage` | Reads a boot log, link map and CFG and names the guest function and instruction behind a crash or hang |
+| `recomp-clift` | Experimental Cranelift backend: compiles the lifter IR to machine code without C (all of ATS in 139 CPU-seconds vs 2,635 for clang -O1) |
 | **Verification** | |
 | `recomp-difftest` | Runs thousands of lifted functions against the original machine code in Unicorn and ranks every mismatch |
 | `recomp-oracle` | Diffs one guest function against its recompiled version on random inputs |
