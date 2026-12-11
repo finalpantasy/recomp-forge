@@ -48,10 +48,13 @@ symbol name (demangled, parameters dropped) or `Class::vfuncN` from an RTTI vtab
 ## Limits
 
 * x86-64 only (the feature extractor decodes with iced-x86).
-* Float arguments and float return values are not compared (the oracle's register file has no
-  XMM state); behavior uses integer arguments and the low 32 bits of RAX.
-* Vtables of different lengths are not paired (an Itanium virtual destructor takes two slots,
-  MSVC one).
+* Behavior runs integer arguments plus xmm0-3 float inputs and compares RAX and, when it
+  changes, xmm0. Wider vector arguments are not modeled.
+* Vtables whose lengths differ by one are paired by skipping one Itanium destructor slot;
+  larger length differences and ambiguous alignments are refused.
+* Cross mode: a call-graph-only pair needs at least 2 agreeing matched callees and a size
+  ratio of 0.5 or better; on a 30-match spot check of the 1.62 Linux-to-Windows run, 1 was
+  doubtful.
 
 ## Tests
 
