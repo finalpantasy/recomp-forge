@@ -178,7 +178,7 @@ fn main() -> Result<()> {
                     .filter_map(|l| u64::from_str_radix(l.trim().trim_start_matches("0x"), 16).ok())
                     .collect(),
             };
-            build::build(&img, &prog, &out, jobs, shards, &opt, !no_promote, cpu, &hot)?;
+            build::build(&img, &prog, &out, jobs, shards, &opt, !no_promote, cpu, &hot, &build::abi_for(&binary))?;
             if let (Some(cc), Some(h)) = (cc, hooks) {
                 build::link(&out, &cc, &h, jobs)?;
             }
@@ -187,7 +187,7 @@ fn main() -> Result<()> {
         }
         Cmd::HotList { binary, program, boot_log, imports, top, max, out } => {
             let (img, prog) = load(&binary, &program)?;
-            let l = build::hot_list(&img, &prog, &boot_log, &imports, top, max)?;
+            let l = build::hot_list(&img, &prog, &build::abi_for(&binary), &boot_log, &imports, top, max)?;
             std::fs::write(&out, l.iter().map(|a| format!("{a:x}\n")).collect::<String>())?;
             eprintln!("wrote {} addresses", l.len());
             Ok(())
@@ -197,7 +197,7 @@ fn main() -> Result<()> {
 
 fn equiv(binary: &PathBuf, program: &PathBuf, sample: usize, runs: usize, seed: u64, max_steps: u64) -> Result<()> {
     let (img, prog) = load(binary, program)?;
-    let abi = x64::sysv_abi(false, false);
+    let abi = build::abi_for(binary);
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
     let mut idx: Vec<usize> = (0..prog.functions.len()).collect();
     for i in 0..idx.len() {
@@ -301,7 +301,7 @@ fn speed(
     obj_out: Option<PathBuf>,
 ) -> Result<()> {
     let (img, prog) = load(binary, program)?;
-    let abi = x64::sysv_abi(false, false);
+    let abi = build::abi_for(binary);
     let lifted: std::collections::HashSet<u64> = prog.functions.iter().map(|f| f.entry.0).collect();
     let mut cfgs: Vec<Cfg> = configs
         .split(',')

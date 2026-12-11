@@ -32,11 +32,13 @@ pub struct Regs {
     pub x87: [u64; 8],
     pub x87_top: u64,
     pub x87_sw: u64,
+    /// Bits 255..128 of ymm0-15; a lifted `vzeroupper` writes here, so the mirror must have it.
+    pub ymmh: [[u8; 16]; 16],
 }
 
 impl Regs {
     pub fn zero() -> Regs {
-        Regs { gpr: [0; 16], rip: 0, rflags: 0x202, xmm: [[0; 16]; 16], mxcsr: 0x1F80, x87: [0; 8], x87_top: 0, x87_sw: 0 }
+        Regs { gpr: [0; 16], rip: 0, rflags: 0x202, xmm: [[0; 16]; 16], mxcsr: 0x1F80, x87: [0; 8], x87_top: 0, x87_sw: 0, ymmh: [[0; 16]; 16] }
     }
 }
 
@@ -163,6 +165,7 @@ impl Rig {
             "mem hook",
         )?;
         let lib = unsafe { libloading::Library::new(dll) }.with_context(|| format!("loading {}", dll.display()))?;
+        check_regs_layout(&lib)?;
         Ok(Rig { lo, img_hi, heap, stack_top, sentinel, hi, cand, orig, rw, data_spans, uc, dirty, lib })
     }
 
@@ -614,5 +617,56 @@ impl Rig {
             }
         }
         Ok(None)
+    }
+}
+
+/// Expected `GuestRegsX64` layout as (size, xmm, mxcsr, x87, x87_sw, ymmh) byte offsets, from the Rust mirror.
+fn mirror_layout() -> [u64; 6] {
+    use std::mem::{offset_of, size_of};
+    [
+        size_of::<Regs>() as u64,
+        offset_of!(Regs, xmm) as u64,
+        offset_of!(Regs, mxcsr) as u64,
+        offset_of!(Regs, x87) as u64,
+        offset_of!(Regs, x87_sw) as u64,
+        offset_of!(Regs, ymmh) as u64,
+    ]
+}
+
+/// The built DLL exports `rf_regs_layout` from the lifter's own struct; a mirror that drifted from it
+/// lets lifted code write past the Rust `Regs`, so refuse to run.
+fn check_regs_layout(lib: &libloading::Library) -> Result<()> {
+    let p: *const [u64; 6] = unsafe { *lib.get::<*const [u64; 6]>(b"rf_regs_layout\0").context("rf_regs_layout")? };
+    let c = unsafe { *p };
+    anyhow::ensure!(c == mirror_layout(), "Regs mirror {:?} != lifter GuestRegsX64 {:?} (size, xmm, mxcsr, x87, x87_sw, ymmh)", mirror_layout(), c);
+    Ok(())
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// Parse the lifter's generated `GuestRegsX64` typedef and compare the layout with the Rust mirror.
+    #[test]
+    fn regs_mirror_matches_lifter_struct() {
+        let h = recomp_lift::c_backend::runtime_header_x64();
+        let start = h.find("typedef struct { uint64_t gpr[16];").expect("GuestRegsX64 typedef");
+        let body = &h[start + "typedef struct {".len()..];
+        let body = &body[..body.find('}').unwrap()];
+        let (mut off, mut offs, mut names) = (0u64, vec![], vec![]);
+        for f in body.split(';').map(str::trim).filter(|f| !f.is_empty()) {
+            let (ty, rest) = f.split_once(' ').unwrap();
+            let sz: u64 = match ty { "uint64_t" => 8, "uint8_t" => 1, t => panic!("type {t}") };
+            let (name, n) = match rest.split_once('[') {
+                None => (rest, 1),
+                Some((n, dims)) => (n, dims.trim_end_matches(']').split("][").map(|d| d.parse::<u64>().unwrap()).product()),
+            };
+            offs.push(off);
+            names.push(name.to_string());
+            off += sz * n;
+        }
+        let at = |n: &str| offs[names.iter().position(|x| x == n).unwrap()];
+        assert_eq!(names.first().map(String::as_str), Some("gpr"));
+        assert_eq!([off, at("xmm"), at("mxcsr"), at("x87"), at("x87_sw"), at("ymmh")], mirror_layout());
     }
 }
