@@ -76,6 +76,26 @@ static inline uint64_t rf_rsqrt_scaled(uint64_t fr, int64_t exp, int is32) {
     return (((uint64_t)rexp & 0x7ff) << 52) | ((est & 0xff) << 44);
 }
 
+#ifndef RF_X86_X87_NAN
+#define RF_X86_X87_NAN 0
+#endif
+/* x86 SSE NaN choice for a two-operand op with at least one NaN, quieted. Hardware (Intel SDM
+   vol. 1 table 4-7): the first operand if it is a NaN, else the second. With
+   RF_X86_X87_NAN=1 the x87 rule QEMU/Unicorn applies to SSE too: a quiet NaN beats a
+   signaling one, then the larger significand, then the positive sign (the oracle tests build
+   with it, since Unicorn is their reference). */
+#define RF_XPICK_BODY(N, U, SIGN, QB) \
+static inline U rf_xpick##N(U a, U b) { \
+    U fm = (U)((U)(QB) | ((U)(QB) - 1)), r; \
+    int an = rf_isnan##N(a), bn = rf_isnan##N(b); \
+    if (RF_X86_X87_NAN && an && bn) { \
+        int sa = rf_issnan##N(a), sb = rf_issnan##N(b); \
+        if (sa != sb) r = sa ? b : a; \
+        else if ((U)(a & fm) != (U)(b & fm)) r = (U)(a & fm) > (U)(b & fm) ? a : b; \
+        else r = (a & (U)(SIGN)) ? b : a; \
+    } else r = an ? a : b; \
+    return (U)(r | (U)(QB)); \
+}
 #define RF_FPW(N, F, U, SIGN, QB, INF, DNAN, TINY, FB, EB, FMA, SQRT, RSTEP) \
 static inline U rf_fbits##N(F f) { U u; memcpy(&u, &f, sizeof u); return u; } \
 static inline F rf_ffrom##N(U u) { F f; memcpy(&f, &u, sizeof f); return f; } \
@@ -89,6 +109,7 @@ static inline int rf_nans##N(int k, U a, U b, U c, U *o) { \
 } \
 static inline uint64_t rf_fix##N(F r) { U u = rf_fbits##N(r); return rf_isnan##N(u) ? (U)(DNAN) : u; } \
 static inline int rf_infzero##N(F x, F y) { return (__builtin_isinf(x) && y == 0) || (x == 0 && __builtin_isinf(y)); } \
+RF_XPICK_BODY(N, U, SIGN, QB) \
 static inline uint64_t rf_fpop##N(int op, uint64_t xa, uint64_t xb, uint64_t xc) { \
     U ua = (U)xa, ub = (U)xb, uc = (U)xc, o, na; \
     F a = rf_ffrom##N(ua), b = rf_ffrom##N(ub), c = rf_ffrom##N(uc); \
@@ -150,6 +171,33 @@ static inline uint64_t rf_fpop##N(int op, uint64_t xa, uint64_t xb, uint64_t xc)
     case 25: return rf_fbits##N((F)(int32_t)(uint32_t)xa); \
     case 26: return rf_fbits##N((F)xa); \
     case 27: return rf_fbits##N((F)(int64_t)xa); \
+    case 30: case 31: case 32: case 33: { \
+        F r; U u; \
+        if (rf_isnan##N(ua) || rf_isnan##N(ub)) return rf_xpick##N(ua, ub); \
+        r = op == 30 ? a + b : op == 31 ? a - b : op == 32 ? a * b : a / b; \
+        u = rf_fbits##N(r); \
+        return rf_isnan##N(u) ? (U)((U)(DNAN) | (U)(SIGN)) : u; \
+    } \
+    case 34: { \
+        U u; \
+        if (rf_isnan##N(ua)) return (U)(ua | (U)(QB)); \
+        u = rf_fbits##N(SQRT(a)); \
+        return rf_isnan##N(u) ? (U)((U)(DNAN) | (U)(SIGN)) : u; \
+    } \
+    case 35: return a < b ? ua : ub; \
+    case 36: return a > b ? ua : ub; \
+    case 37: if (rf_isnan##N(ua) || rf_isnan##N(ub)) return 7; return a < b ? 1 : a == b ? 4 : 0; \
+    case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47: { \
+        int un = rf_isnan##N(ua) || rf_isnan##N(ub), p = op - 40, t; \
+        t = (p & 3) == 0 ? a == b : (p & 3) == 1 ? a < b : (p & 3) == 2 ? a <= b : un; \
+        return (t != ((p & 4) != 0)) ? (U)~(U)0 : 0; \
+    } \
+    case 48: case 49: case 50: case 51: { \
+        double x = (double)a, v = (op & 1) ? __builtin_trunc(x) : __builtin_rint(x); \
+        double lim = op >= 50 ? 9223372036854775808.0 : 2147483648.0; \
+        if (v != v || v >= lim || v < -lim) return op >= 50 ? 0x8000000000000000ull : 0x80000000u; \
+        return op >= 50 ? (uint64_t)(int64_t)v : (uint64_t)(uint32_t)(int32_t)v; \
+    } \
     default: return 0; \
     } \
 }
@@ -161,9 +209,26 @@ RF_FPW(64, double, uint64_t, 0x8000000000000000ull, 0x0008000000000000ull, 0x7ff
    f32 lanes per 64-bit value. */
 static inline uint64_t rf_fpop_s(int op, uint64_t a, uint64_t b, uint64_t c) {
     uint64_t r = rf_fpop32(op, a, b, c);
-    return (op == 16 || op == 22 || op == 23) ? r : (uint32_t)r;
+    return (op == 16 || op == 22 || op == 23 || op == 50 || op == 51) ? r : (uint32_t)r;
 }
-static inline uint64_t rf_fpop_d(int op, uint64_t a, uint64_t b, uint64_t c) { return rf_fpop64(op, a, b, c); }
+/* x86 DIV/IDIV r/m64 on the 128-bit dividend hi:lo (FpOp::Div128 in fp.rs): op 60 + signed +
+   2 * part, part 0 quotient, 1 remainder, 2 = 1 when the instruction raises #DE. */
+static inline uint64_t rf_div128(int op, uint64_t hi, uint64_t lo, uint64_t d) {
+    int sg = op & 1, part = (op - 60) >> 1;
+    if (d == 0) return part == 2;
+    if (sg) {
+        __int128 n = (__int128)(((unsigned __int128)hi << 64) | lo), dv = (int64_t)d, q;
+        if (dv == -1 && n == (__int128)((unsigned __int128)1 << 127)) return part == 2;
+        q = n / dv;
+        if (q < (__int128)INT64_MIN || q > (__int128)INT64_MAX) return part == 2;
+        return part == 2 ? 0 : part ? (uint64_t)(n % dv) : (uint64_t)q;
+    } else {
+        unsigned __int128 n = ((unsigned __int128)hi << 64) | lo, q = n / d;
+        if (q >> 64) return part == 2;
+        return part == 2 ? 0 : part ? (uint64_t)(n % d) : (uint64_t)q;
+    }
+}
+static inline uint64_t rf_fpop_d(int op, uint64_t a, uint64_t b, uint64_t c) { return op >= 60 ? rf_div128(op, a, b, c) : rf_fpop64(op, a, b, c); }
 static inline uint64_t rf_fpop_s2(int op, uint64_t a, uint64_t b, uint64_t c) {
     if (op == 14) return (uint32_t)rf_fpop32(14, a, 0, 0);
     return (uint64_t)(uint32_t)rf_fpop32(op, (uint32_t)a, (uint32_t)b, (uint32_t)c)

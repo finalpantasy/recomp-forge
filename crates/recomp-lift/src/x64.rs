@@ -17,10 +17,15 @@
 //! logic ops and shifts, ZF/SF/PF from the low half after multiplies, div leaves flags alone).
 //!
 //! Division raises #DE (divisor 0 or quotient overflow) through a branch to a block that calls
-//! `rf_unhandled` and returns. A 64-bit `div`/`idiv` whose dividend needs all 128 bits
-//! (rdx is not the zero/sign extension of rax) takes the same path: compilers emit those only
-//! behind `__udivti3`-style helpers. String moves/stores (`[rep] movs/stos` b/w/d/q) are loops;
+//! `rf_unhandled` and returns. A 64-bit `div`/`idiv` divides the full 128-bit rdx:rax. String moves/stores (`[rep] movs/stos` b/w/d/q) are loops;
 //! the direction flag is assumed clear, as the Win64 ABI guarantees at function boundaries.
+//!
+//! SSE/SSE2 (module `sse`): xmm registers as two 64-bit halves, floating point through
+//! [`FpOp`]`::X*` (x86 NaN and conversion rules, MXCSR = 0x1F80). Atomics (`lock` prefix,
+//! `xadd`, `cmpxchg`, `xchg` with memory) have single-thread semantics: the lifted code is
+//! correct for one thread and is not atomic across host threads. `int3` ends its block as a
+//! trap (`rf_unhandled` at its address, then return) and is counted in `LiftOut::traps`, not as
+//! unhandled: MSVC pads with it after calls that do not return.
 
 use crate::a64::LiftOut;
 use crate::ir::*;
@@ -31,6 +36,9 @@ use iced_x86::{
 };
 use recomp_core::{Addr, Function, Image};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "x64_sse.rs"]
+mod sse;
 
 pub const RAX: u8 = 0;
 pub const RCX: u8 = 1;
@@ -47,6 +55,17 @@ pub const SF: u8 = 21;
 pub const OF: u8 = 22;
 /// (IR register, rflags bit) of every modelled flag.
 pub const FLAG_REGS: [(u8, u32); 6] = [(CF, 0), (PF, 2), (AF, 4), (ZF, 6), (SF, 7), (OF, 11)];
+/// xmm<n> is two IR registers: bits 63..0 in `XMM0 + 2n`, bits 127..64 in `XMM0 + 2n + 1`
+/// (mapped to `GuestRegsX64.xmm[n]`).
+pub const XMM0: u8 = 23;
+/// MXCSR (`GuestRegsX64.mxcsr`). Read and written only by LDMXCSR/STMXCSR: every SSE op is
+/// lifted for the reset value 0x1F80 (round to nearest even, exceptions masked, no FTZ/DAZ).
+pub const MXCSR: u8 = 55;
+
+/// IR register of the low (`hi == false`) or high half of xmm<n>.
+pub fn xreg(n: u32, hi: bool) -> u8 {
+    XMM0 + 2 * n as u8 + hi as u8
+}
 
 /// The rflags bit of a flag register.
 pub fn flag_bit(reg: u8) -> Option<u32> {
@@ -60,10 +79,13 @@ pub fn flag_bit(reg: u8) -> Option<u32> {
 pub fn win64_abi(flags_live_out: bool) -> AbiConfig {
     let gprs = regs(0..=RIP);
     let flags = regs(CF..=OF);
+    let xmm = |r: std::ops::RangeInclusive<u32>| regs(r.flat_map(|n| [xreg(n, false), xreg(n, true)]));
+    // Calls may read any xmm (custom conventions) and clobber the volatile xmm0-5. At a return
+    // only xmm0 (the result) and the callee-saved xmm6-15 are live.
     AbiConfig {
-        call_uses: gprs,
-        call_defs: flags,
-        ret_uses: gprs | if flags_live_out { flags } else { 0 },
+        call_uses: gprs | xmm(0..=15) | regs([MXCSR]),
+        call_defs: flags | xmm(0..=5),
+        ret_uses: gprs | xmm(0..=0) | xmm(6..=15) | regs([MXCSR]) | if flags_live_out { flags } else { 0 },
     }
 }
 
@@ -595,9 +617,12 @@ impl Xb {
         let n = ins.op_count();
         let next = ins.next_ip();
         let mn = ins.mnemonic();
+        if let Some(r) = self.lift_sse(ins) {
+            return r.map(|()| Flow::Next);
+        }
         match mn {
-            M::Nop | M::Endbr64 | M::Pause | M::Prefetchnta | M::Prefetcht0 | M::Prefetcht1 | M::Prefetcht2 | M::Prefetchw => {}
-            M::Mov => {
+            M::Nop | M::Endbr64 | M::Pause | M::Prefetchnta | M::Prefetcht0 | M::Prefetcht1 | M::Prefetcht2 | M::Prefetchw | M::Lfence | M::Mfence | M::Sfence => {}
+            M::Mov | M::Movnti => {
                 let d = self.opnd(ins, 0)?;
                 let bits = osize(d, ins)?;
                 let s = self.opnd(ins, 1)?;
@@ -1066,6 +1091,119 @@ impl Xb {
                 self.write(a, vb);
                 self.write(b, va);
             }
+            M::Xadd => {
+                // Single-threaded semantics: the lock prefix adds nothing to a lone thread.
+                let d = self.opnd(ins, 0)?;
+                let bits = osize(d, ins)?;
+                let s = self.opnd(ins, 1)?;
+                let a = self.read(d, bits);
+                let b = self.read(s, bits);
+                let r = self.add(a, b);
+                let r = self.and(r, mask(bits));
+                self.write(s, a);
+                self.write(d, r);
+                self.arith_flags(false, a, b, r, None, bits, false);
+            }
+            M::Cmpxchg => {
+                let d = self.opnd(ins, 0)?;
+                let bits = osize(d, ins)?;
+                let s = self.opnd(ins, 1)?;
+                let acc = self.read(O::R(RAX, bits, false), bits);
+                let old = self.read(d, bits);
+                let src = self.read(s, bits);
+                let eq = self.cmp(CmpOp::Eq, W64, acc, old);
+                let nd = self.sel(eq, src, old);
+                self.write(d, nd);
+                // The accumulator is written only when the compare fails (a 32-bit write then
+                // zero-extends rax).
+                if bits == 32 {
+                    let full = self.rd(RAX);
+                    let v = self.sel(eq, full, old);
+                    self.wr(RAX, v);
+                } else {
+                    let v = self.sel(eq, acc, old);
+                    self.write_sub(RAX, bits, v);
+                }
+                let r = self.sub(acc, old);
+                let r = self.and(r, mask(bits));
+                self.arith_flags(true, acc, old, r, None, bits, false);
+                self.last = Some((acc, old, r, bits));
+            }
+            M::Shld | M::Shrd => {
+                if n != 3 {
+                    return None;
+                }
+                let d = self.opnd(ins, 0)?;
+                let bits = osize(d, ins)?;
+                if bits == 16 {
+                    return None;
+                }
+                let s = self.opnd(ins, 1)?;
+                let cm = if bits == 64 { 63 } else { 31 };
+                let c = match self.opnd(ins, 2)? {
+                    O::I(v) => Val::C(v & cm),
+                    O::R(RCX, 8, false) => {
+                        let c = self.rd(RCX);
+                        self.and(c, cm)
+                    }
+                    _ => return None,
+                };
+                let a = self.read(d, bits);
+                let b = self.read(s, bits);
+                let left = mn == M::Shld;
+                let m = mask(bits);
+                // Double shift by `k` (1..bits-1, or 0 = unchanged) over the pair a:b.
+                let dsh = |x: &mut Self, k: Val| -> Val {
+                    let inv = x.sub(Val::C(bits as u64), k);
+                    let r = if bits == 64 {
+                        let (p, q) = if left {
+                            (x.bin(BinOp::Shl, a, k), x.bin(BinOp::Lshr, b, inv))
+                        } else {
+                            (x.bin(BinOp::Lshr, a, k), x.bin(BinOp::Shl, b, inv))
+                        };
+                        x.or(p, q)
+                    } else if left {
+                        let hi = x.shl(a, 32);
+                        let comb = x.or(hi, b);
+                        let sh = x.bin(BinOp::Shl, comb, k);
+                        x.shr(sh, 32)
+                    } else {
+                        let hi = x.shl(b, 32);
+                        let comb = x.or(hi, a);
+                        let sh = x.bin(BinOp::Lshr, comb, k);
+                        x.and(sh, m)
+                    };
+                    let z = x.cmp(CmpOp::Eq, W64, k, Val::C(0));
+                    x.sel(z, a, r)
+                };
+                let res = dsh(self, c);
+                let res = self.and(res, m);
+                self.write(d, res);
+                if c != Val::C(0) {
+                    // Flags as QEMU computes them: CF is the last bit shifted out (from the
+                    // shift by count - 1), OF = sign(res ^ that value), AF = 0.
+                    let c1 = self.sub(c, Val::C(1));
+                    let c1 = self.and(c1, cm);
+                    let tmp = dsh(self, c1);
+                    let tmp = self.and(tmp, m);
+                    let cf = if left { self.bit(tmp, bits - 1) } else { self.and(tmp, 1) };
+                    let x = self.xor(tmp, res);
+                    let of = self.bit(x, bits - 1);
+                    let mut fl = vec![(CF, cf), (OF, of), (AF, Val::C(0))];
+                    let z = self.cmp(CmpOp::Eq, W64, res, Val::C(0));
+                    let sgn = self.bit(res, bits - 1);
+                    fl.push((ZF, z));
+                    fl.push((SF, sgn));
+                    let p = self.parity(res);
+                    fl.push((PF, p));
+                    let nz = self.cmp(CmpOp::Ne, W64, c, Val::C(0));
+                    for (f, v) in fl {
+                        let old = self.rd(f);
+                        let s = self.sel(nz, v, old);
+                        self.wr(f, s);
+                    }
+                }
+            }
             M::Movsb | M::Movsw | M::Movsd | M::Movsq | M::Stosb | M::Stosw | M::Stosd | M::Stosq => {
                 let (sz, mov) = match ins.code() {
                     Code::Movsb_m8_m8 => (1, true),
@@ -1165,21 +1303,10 @@ impl Xb {
         let m = mask(bits);
         let dz = self.cmp(CmpOp::Eq, W64, d, Val::C(0));
         if bits == 64 {
-            let (q, ovf) = if signed {
-                let sx = self.bin(BinOp::Ashr, rax, Val::C(63));
-                let wide = self.cmp(CmpOp::Ne, W64, rdx, sx);
-                let mn = self.cmp(CmpOp::Eq, W64, rax, Val::C(1 << 63));
-                let m1 = self.cmp(CmpOp::Eq, W64, d, Val::C(u64::MAX));
-                let o = self.bin(BinOp::And, mn, m1);
-                let o = self.or(o, wide);
-                (self.bin(BinOp::SDiv, rax, d), o)
-            } else {
-                let wide = self.cmp(CmpOp::Ne, W64, rdx, Val::C(0));
-                (self.bin(BinOp::UDiv, rax, d), wide)
-            };
-            let p = self.bin(BinOp::Mul, q, d);
-            let r = self.sub(rax, p);
-            let f = self.or(dz, ovf);
+            // The full 128-bit dividend rdx:rax (__int128 in the C runtime).
+            let mut part = |p: u8| self.fpop(FpOp::Div128 { signed, part: p }, FTy::D, rdx, rax, d);
+            let (f, q, r) = (part(2), part(0), part(1));
+            let _ = (dz, m);
             return Some((f, q, r));
         }
         // dividend: ax (8), dx:ax (16), edx:eax (32) as one 64-bit value
@@ -1279,7 +1406,7 @@ pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
     let mut xb = Xb::new(ids.clone());
     let mut fmt = formatter();
     let mut asm = BTreeMap::new();
-    let (mut unhandled, mut insns) = (0, 0);
+    let (mut unhandled, mut insns, mut traps) = (0, 0, 0);
     let mut unhandled_words = vec![];
     for cb in &src {
         xb.open(ids[&cb.start.0], cb.start.0, false);
@@ -1295,6 +1422,16 @@ pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
             insns += 1;
             let word = word_at(img, last);
             let before = xb.insts.len();
+            if ins.mnemonic() == Mnemonic::Int3 {
+                let mut text = String::new();
+                fmt.format(&ins, &mut text);
+                asm.insert(last, text);
+                xb.addr = last;
+                xb.push(Op::Unhandled { addr: last, word });
+                traps += 1;
+                flow = Flow::Return;
+                break;
+            }
             let fl = if ins.is_invalid() { None } else { xb.lift(&ins, word) };
             let mut text = String::new();
             fmt.format(&ins, &mut text);
@@ -1361,6 +1498,7 @@ pub fn lift_function(img: &Image, f: &Function) -> LiftOut {
         unhandled,
         unhandled_words,
         insns,
+        traps,
     }
 }
 
@@ -1378,8 +1516,15 @@ pub fn render_operands(ins: &Instruction) -> Option<String> {
         && ins.op_count() == 3
         && ins.op_kind(1) == OpKind::Register
         && ins.op_register(0) == ins.op_register(1);
+    // SSE compares with a predicate below 8 print as pseudo-ops (`cmpltps`): no immediate.
+    let skip_imm = matches!(ins.mnemonic(), Mnemonic::Cmpps | Mnemonic::Cmpss | Mnemonic::Cmppd | Mnemonic::Cmpsd)
+        && ins.op_count() == 3
+        && ins.immediate(2) < 8;
     for i in 0..ins.op_count() {
         if skip1 && i == 1 {
+            continue;
+        }
+        if skip_imm && i == 2 {
             continue;
         }
         let s = match ins.op_kind(i) {
@@ -1396,6 +1541,7 @@ pub fn render_operands(ins: &Instruction) -> Option<String> {
                     2 => "word ptr ",
                     4 => "dword ptr ",
                     8 => "qword ptr ",
+                    16 => "xmmword ptr ",
                     _ => return None,
                 };
                 let mut m = String::new();
@@ -1434,6 +1580,10 @@ pub fn render_operands(ins: &Instruction) -> Option<String> {
 }
 
 fn reg_name(r: Register) -> Option<&'static str> {
+    const X: [&str; 16] = ["xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"];
+    if r.is_xmm() {
+        return X.get(r.number()).copied();
+    }
     const N64: [&str; 16] = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
     const N32: [&str; 16] = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"];
     const N16: [&str; 16] = ["ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w"];
