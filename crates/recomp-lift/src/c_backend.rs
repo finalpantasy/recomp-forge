@@ -579,6 +579,12 @@ fn x64_op_line(op: &Op) -> Option<String> {
         Op::Unhandled { addr, word } if word == crate::x64::CPUID_WORD => {
             format!("r->rip = 0x{addr:x}ull; rf_cpuid(r);")
         }
+        Op::Unhandled { addr, word } if word == crate::x64::RDTSC_WORD => {
+            format!("r->rip = 0x{addr:x}ull; rf_rdtsc(r);")
+        }
+        Op::Unhandled { addr, word } if word == crate::x64::XGETBV_WORD => {
+            format!("r->rip = 0x{addr:x}ull; rf_xgetbv(r);")
+        }
         Op::Unhandled { addr, word } if word == crate::x64::SYSCALL_WORD => {
             format!("r->rip = 0x{addr:x}ull; rf_syscall(r);")
         }
@@ -622,6 +628,8 @@ const X64_HOOKS_DECL: &str =
 uint64_t rf_seg_base(GuestRegsX64 *r, int seg); /* 0 = FS, 1 = GS */
 void rf_cpuid(GuestRegsX64 *r);
 void rf_syscall(GuestRegsX64 *r); /* rax = number, rdi rsi rdx r10 r8 r9 = args; writes rax, rcx, r11 */
+void rf_rdtsc(GuestRegsX64 *r); /* writes rax, rdx */
+void rf_xgetbv(GuestRegsX64 *r); /* rcx = register index; writes rax, rdx */
 typedef void (*RfFn)(GuestRegsX64 *r, GuestMem *m);
 /* Generated (dispatch.c): the lifted function at a guest entry address, or NULL. */
 RF_EXPORT RfFn rf_lookup(uint64_t addr);

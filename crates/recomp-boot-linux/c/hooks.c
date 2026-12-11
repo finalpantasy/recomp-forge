@@ -42,3 +42,10 @@ void rf_cpuid(GuestRegsX64 *r) {
     }
     r->gpr[0] = a; r->gpr[3] = b; r->gpr[1] = c; r->gpr[2] = d;
 }
+
+void rf_rdtsc(GuestRegsX64 *r) {
+    unsigned long long t = __builtin_ia32_rdtsc();
+    r->gpr[0] = t & 0xffffffffu;
+    r->gpr[2] = t >> 32;
+}
+void rf_xgetbv(GuestRegsX64 *r) { r->gpr[0] = 3; r->gpr[2] = 0; }

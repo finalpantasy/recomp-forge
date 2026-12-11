@@ -79,6 +79,9 @@ pub const X87_SW: u8 = 67;
 pub const CPUID_WORD: u32 = 0xA20F_A20F;
 /// `Op::Unhandled` word that marks a lifted `syscall`: the C backend emits `rf_syscall(r)` (bytes `0F 05 0F 05`).
 pub const SYSCALL_WORD: u32 = 0x050F_050F;
+/// `Op::Unhandled` words for `rdtsc` (C: `rf_rdtsc(r)`) and `xgetbv` (`rf_xgetbv(r)`).
+pub const RDTSC_WORD: u32 = 0x310F_310F;
+pub const XGETBV_WORD: u32 = 0xD00F_D00F;
 
 /// IR register of the low (`hi == false`) or high half of xmm<n>.
 pub fn xreg(n: u32, hi: bool) -> u8 {
@@ -760,6 +763,14 @@ impl Xb {
                     word: SYSCALL_WORD,
                 });
             }
+            M::Rdtsc | M::Xgetbv => {
+                self.push(Op::Unhandled {
+                    addr: ins.ip(),
+                    word: if mn == M::Rdtsc { RDTSC_WORD } else { XGETBV_WORD },
+                });
+            }
+            M::Clc => self.wr(CF, Val::C(0)),
+            M::Wait | M::Rdsspq | M::Rdsspd | M::Incsspq | M::Incsspd => {}
             M::Cld => {}
             M::Sahf => {
                 let a = self.rd(RAX);

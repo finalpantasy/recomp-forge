@@ -212,6 +212,9 @@ extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64) {
             g.rt.invoke(&mut regs, target);
             from_regs(c, &regs);
             c.gpr[RSP] += 8; // the import returns: pop the return address the call pushed
+            if let Some(to) = recomp_rt_linux::boot::take_longjmp() {
+                stop(&format!("longjmp to {to:#x} via {name}: unwinding lifted C frames is not implemented"), 96);
+            }
             if let Some(code) = g.rt.exited() {
                 stop(&format!("guest exit via {name}, code {code}"), code as i32);
             }
@@ -280,8 +283,15 @@ fn libc_start_main(rt: &Arc<Runtime>, r: &mut Regs) {
     r.gpr[RSI] = argv;
     r.gpr[RDX] = envp;
     rt.call(r, main);
-    let code = r.gpr[RAX] as i32 as i64;
-    rt.exit_code.store(code, Ordering::SeqCst);
+    let code = r.gpr[RAX] as i32;
+    if rt.exited().is_none() {
+        let base = r.clone();
+        recomp_rt_linux::boot::run_exit(rt, &base, code);
+    }
+}
+
+fn std_index(n: &str) -> Option<usize> {
+    ["stdin", "stdout", "stderr"].iter().position(|s| *s == n)
 }
 
 struct Reloc {
@@ -294,11 +304,12 @@ fn load_image(rt: &Arc<Runtime>, file: &[u8], over: &BTreeMap<String, u64>) -> R
     let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut notes = vec![];
     let mut objs: BTreeMap<String, u64> = BTreeMap::new();
+    let dsyms: std::collections::HashMap<_, _> = obj.dynamic_symbols().map(|s| (s.index(), s)).collect();
     if let Some(rels) = obj.dynamic_relocations() {
         for (off, rel) in rels {
             let RelocationFlags::Elf { r_type } = rel.flags() else { continue };
             let sym = match rel.target() {
-                RelocationTarget::Symbol(i) => obj.dynamic_symbol_by_index(i).ok(),
+                RelocationTarget::Symbol(i) => dsyms.get(&i),
                 _ => None,
             };
             let name = sym.as_ref().and_then(|s| s.name().ok()).unwrap_or("").to_string();
@@ -314,7 +325,13 @@ fn load_image(rt: &Arc<Runtime>, file: &[u8], over: &BTreeMap<String, u64>) -> R
                     let v = if defined {
                         sym.as_ref().unwrap().address().wrapping_add(if r_type == 1 { rel.addend() as u64 } else { 0 })
                     } else if is_data {
-                        let a = *objs.entry(name.clone()).or_insert_with(|| rt.mem.arena_alloc(4096, 64).unwrap_or(0));
+                        let a = *objs.entry(name.clone()).or_insert_with(|| {
+                            let a = rt.mem.arena_alloc(4096, 64).unwrap_or(0);
+                            if let Some(i) = std_index(&name) {
+                                rt.mem.write_u64(a, recomp_rt_linux::stdio::std_stream(rt, i));
+                            }
+                            a
+                        });
                         a.wrapping_add(if r_type == 1 { rel.addend() as u64 } else { 0 })
                     } else if name.is_empty() {
                         0
@@ -329,9 +346,8 @@ fn load_image(rt: &Arc<Runtime>, file: &[u8], over: &BTreeMap<String, u64>) -> R
                 5 => {
                     // COPY: the symbol's initial value comes from the shared object; leave zeros
                     // but give pointer-valued FILE* globals a nonzero block.
-                    if matches!(name.as_str(), "stdin" | "stdout" | "stderr") {
-                        let a = rt.mem.arena_alloc(256, 64).unwrap_or(0);
-                        rt.mem.write_u64(off, a);
+                    if let Some(i) = std_index(&name) {
+                        rt.mem.write_u64(off, recomp_rt_linux::stdio::std_stream(rt, i));
                     }
                     notes.push(format!("COPY reloc {name} at {off:#x}"));
                     bump(&mut counts, "COPY");
