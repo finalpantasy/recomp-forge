@@ -30,6 +30,9 @@ struct Args {
     /// Treat every register as live at calls and returns (unknown calling convention).
     #[arg(long)]
     conservative_abi: bool,
+    /// x86-64 C: write protos.h and about N unit_NNNN.c files of similar size instead of lifted.c.
+    #[arg(long, default_value_t = 0)]
+    shards: usize,
     /// Lift and print statistics only; write no source.
     #[arg(long)]
     stats_only: bool,
@@ -68,6 +71,14 @@ fn main() -> Result<()> {
             ("c", false) => {
                 std::fs::write(out.join("recomp_rt.h"), c_backend::RUNTIME_HEADER)?;
                 std::fs::write(out.join("lifted.c"), c_backend::emit_unit(&funcs))?;
+            }
+            ("c", true) if a.shards > 0 => {
+                std::fs::write(out.join("recomp_rt.h"), c_backend::runtime_header_x64())?;
+                let (p, units) = c_backend::emit_sharded_x64(&funcs, a.shards);
+                std::fs::write(out.join("protos.h"), p)?;
+                for (i, u) in units.iter().enumerate() {
+                    std::fs::write(out.join(format!("unit_{i:04}.c")), u)?;
+                }
             }
             ("c", true) => {
                 std::fs::write(out.join("recomp_rt.h"), c_backend::runtime_header_x64())?;
