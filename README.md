@@ -28,7 +28,7 @@ code, data or translated output ships here.
 | Functions found / lifted | 163,398 found, 161,750 lifted to C (8.96 M instructions) |
 | Instructions the lifter cannot translate yet | 56 sites in 54 functions |
 | Build output | 1.5 GB of C in about 1,000 units, one 186 MB DLL, 0 compile errors |
-| Full rebuild time | About 30 s wall with the Cranelift backend (`recomp-clift build`); over 10 min with clang -O1 |
+| Full rebuild time | 18 s wall with the Cranelift backend (`recomp-clift build`, 181 MB DLL); 99 s with cached parallel clang -O1 (`recomp-build`) |
 | Runs | Boots through its own startup and writes its own `game.log.txt` |
 | Window / first frame | Not yet: display detection works and the X11 window path is reached; the current stop is a crash under diagnosis |
 
@@ -67,17 +67,14 @@ cargo build --release
 # 1. Find functions and control flow (ELF imports are named from the PLT)
 recomp-cfg path/to/amtrucks -o work/program.json --stats
 
-# 2. Lift every function to C, in about 200 units balanced by compile cost
-recomp-lift path/to/amtrucks --program work/program.json -o work/c --shards 200
-
-# 3. Compile each unit, dispatch.c and the loader's hooks, then link one library
-clang -c -O1 -w -I work/c work/c/unit_0000.c -o work/o/unit_0000.o   # every unit_*.c
-clang -c -O1 -w -I work/c work/c/dispatch.c -o work/o/dispatch.o
-clang -c -O1 -w -I work/c crates/recomp-boot-linux/c/hooks.c -o work/o/hooks.o
-clang -shared -Wl,--exclude-all-symbols -o work/lifted.dll work/o/*.o
+# 2-3. Lift every function and compile it straight to machine code with Cranelift, then link
+#      one library (about 18 s for 161,750 functions on 12 threads). For an optimized
+#      clang build instead: recomp-lift --stable-units, then recomp-build.
+recomp-clift build path/to/amtrucks --program work/program.json -o work/build --jobs 12 \
+    --cc clang --hooks crates/recomp-boot-linux/c/hooks.c
 
 # 4. Boot it on the runtime, with the game's own data directory
-recomp-boot-linux path/to/amtrucks --lib work/lifted.dll \
+recomp-boot-linux path/to/amtrucks --lib work/build/lifted.dll \
     --game-dir "path/to/American Truck Simulator" --home-dir work/home \
     --gfx --bridge-dir "path/to/American Truck Simulator/bin/win_x64" --log work/boot.log
 ```
@@ -97,7 +94,7 @@ flowchart LR
     ghidra["Ghidra / REA"] --> export["recomp-export"] --> prog
     cfg --> prog[("program.json")]
     prog --> lift["recomp-lift<br/>x86-64 / AArch64 to IR to C"]
-    lift --> cc["clang<br/>~1,000 units"] --> dll["lifted.dll"]
+    lift --> cc["Cranelift (18 s)<br/>or clang"] --> dll["lifted.dll"]
     dll --> boot["recomp-boot-linux"]
     boot --> rt["recomp-rt-linux<br/>libc, pthreads, files,<br/>syscalls, signals"]
     boot --> gfx["recomp-rt-linux-gfx<br/>X11 to Win32, GLX to WGL,<br/>Vulkan"]
@@ -194,7 +191,7 @@ What recomp-forge adds:
 | **Tooling** | |
 | `recomp-mcp` | MCP server: functions, xrefs, strings, constants, disassembly, lifted C, RTTI and coverage for AI agents |
 | `recomp-triage` | Reads a boot log, link map and CFG and names the guest function and instruction behind a crash or hang |
-| `recomp-clift` | Cranelift backend: compiles the lifter IR straight to COFF objects, no C. Builds the whole ATS DLL in about 30 s; it boots through the same startup as the clang build |
+| `recomp-clift` | Cranelift backend: compiles the lifter IR straight to COFF objects, no C. Builds the whole ATS DLL in 18 s for an x86-64-v2 baseline CPU; it boots through the same startup as the clang build |
 | **Verification** | |
 | `recomp-difftest` | Runs thousands of lifted functions against the original machine code in Unicorn and ranks every mismatch |
 | `recomp-oracle` | Diffs one guest function against its recompiled version on random inputs |
