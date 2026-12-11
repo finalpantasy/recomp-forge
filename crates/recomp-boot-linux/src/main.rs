@@ -109,6 +109,8 @@ unsafe impl Sync for Globals {}
 static G: OnceLock<Globals> = OnceLock::new();
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static MAIN_START: AtomicU64 = AtomicU64::new(0);
+/// Guest executable segment [start, end), for the stack scan at STOP.
+static TEXT: (AtomicU64, AtomicU64) = (AtomicU64::new(0), AtomicU64::new(0));
 
 fn g() -> &'static Globals {
     G.get().expect("globals")
@@ -191,6 +193,15 @@ fn drain_log() {
 
 extern "C" fn hook_unhandled(r: *mut CRegs, addr: u64, word: u32, fs: u64) {
     let g = g();
+    if is_div(g, addr) {
+        // a lifted div/idiv whose divisor was 0 (or quotient overflowed): Linux raises SIGFPE, not SIGILL
+        snap(unsafe { &*r });
+        let c = unsafe { &*r };
+        let names = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
+        let regs: Vec<String> = names.iter().zip(&c.gpr).map(|(n, v)| format!("{n}={v:#x}")).collect();
+        note(&format!("SIGFPE (integer divide fault) at {addr:#x}; regs at the fault: {}", regs.join(" ")));
+        stop(&format!("SIGFPE: integer divide fault at {addr:#x} (word {word:#010x}); a guest SIGFPE handler is not called"), 136);
+    }
     let handler = g.rt.sig_handler(4);
     if handler > 1 {
         note(&format!("SIGILL at {addr:#x} (word {word:#010x}) -> handler {handler:#x}"));
@@ -236,6 +247,13 @@ extern "system" fn veh(p: *mut [usize; 2]) -> i32 {
         let info1 = *(rec.add(40) as *const u64);
         let rip = *(ctx.add(0xF8) as *const u64);
         let rsp = *(ctx.add(0x98) as *const u64);
+        if code == 0xC000_0005 {
+            if let Some(g) = G.get() {
+                if g.rt.mem.commit_fault(info1) {
+                    return -1; // EXCEPTION_CONTINUE_EXECUTION: a lazily reserved guest page was touched
+                }
+            }
+        }
         let base = LIB_BASE.load(Ordering::Relaxed);
         stop(&format!("host exception {code:#x} at rip {rip:#x} (lifted.dll rva {:#x}), access {info0} address {info1:#x}, rsp {rsp:#x}, pc-ish {addr:#x}", rip.wrapping_sub(base)), 139);
     }
@@ -255,6 +273,28 @@ fn note(name: &str) {
         t.pop_front();
     }
     t.push_back(name.to_string());
+    drop(t);
+    trace_thread(name);
+}
+
+/// Imports named in env RECOMP_ARGLOG (comma list) log their first four args and the return value.
+/// A name ending in `!` logs only calls whose first or second argument is a small non-null value (a
+/// pointer missing its base).
+fn arglog_at(name: &str, a0: u64, a1: u64) -> bool {
+    static L: OnceLock<Vec<String>> = OnceLock::new();
+    L.get_or_init(|| std::env::var("RECOMP_ARGLOG").map(|v| v.split(',').map(|s| s.trim().to_string()).collect()).unwrap_or_default())
+        .iter()
+        .any(|n| n == name || (n.strip_suffix('!') == Some(name) && ((1..0x10_0000).contains(&a0) || (1..0x10_0000).contains(&a1))))
+}
+
+/// True when the trapping instruction is an integer div/idiv (#DE on hardware, SIGFPE on Linux).
+fn is_div(g: &Globals, addr: u64) -> bool {
+    let Some(b) = g.rt.mem.read_vec(addr, 15) else { return false };
+    let mut i = 0;
+    while i < b.len() && (matches!(b[i], 0x66 | 0x67 | 0xf2 | 0xf3 | 0x2e | 0x3e | 0x26 | 0x36 | 0x64 | 0x65) || (0x40..=0x4f).contains(&b[i])) {
+        i += 1;
+    }
+    i + 1 < b.len() && matches!(b[i], 0xf6 | 0xf7) && matches!((b[i + 1] >> 3) & 7, 6 | 7)
 }
 
 extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64, ctx: *const u64) {
@@ -282,7 +322,14 @@ extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64, c
                 let s = g.rt.mem.cstr(a).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
                 let _ = writeln!(g.log.lock().unwrap(), "arg: {name}({s:?}) fs={fs:#x}");
             }
+            let a4 = [regs.arg(0), regs.arg(1), regs.arg(2), regs.arg(3)];
+            let stk = |m: &recomp_rt_linux::mem::GuestMem, s: u64| (0..6).map(|i| format!("{:#x}", m.read_u64(s + 8 * i))).collect::<Vec<_>>().join(",");
+            let before = if arglog_at(&name, a4[0], a4[1]) { stk(&g.rt.mem, c.gpr[RSP]) } else { String::new() };
             g.rt.invoke(&mut regs, target);
+            if arglog_at(&name, a4[0], a4[1]) {
+                let ret = g.rt.mem.read_u64(c.gpr[RSP]);
+                let _ = writeln!(g.log.lock().unwrap(), "argl: {name}({:#x}, {:#x}, {:#x}, {:#x}) -> {:#x} ret@{ret:#x} {:?} stack before [{before}] after [{}]", a4[0], a4[1], a4[2], a4[3], regs.gpr[RAX], std::thread::current().id(), stk(&g.rt.mem, c.gpr[RSP]));
+            }
             if matches!(name.as_str(), "pthread_self" | "gettid" | "pthread_equal" | "sched_getcpu" | "syscall" | "pthread_getspecific" | "pthread_setspecific" | "pthread_key_create" | "pthread_create") {
                 let _ = writeln!(g.log.lock().unwrap(), "tid: {name} a0={:#x} a1={:#x} ret={:#x} fs={:#x} host={:?}", env, regs.arg(1), regs.gpr[RAX], fs, std::thread::current().id());
             }
@@ -475,11 +522,15 @@ fn main() -> Result<()> {
     let a = Args::parse();
     let file = std::fs::read(&a.elf).context("read ELF")?;
     let img = ElfImage::parse(&file)?;
+    if let Some(s) = img.segments.iter().find(|s| s.flags & 1 != 0) {
+        TEXT.0.store(s.vaddr, Ordering::Relaxed);
+        TEXT.1.store(s.vaddr + s.memsz, Ordering::Relaxed);
+    }
     let mut path_map = PathMap::default();
     path_map.rules.push(("/game".into(), a.game_dir.clone()));
     path_map.rules.push(("/home/ats".into(), a.home_dir.clone()));
     path_map.readonly.push("/game".into());
-    let cfg = Config { arena_len: 3 << 30, path_map, ..Default::default() };
+    let cfg = Config { arena_len: 48 << 30, path_map, ..Default::default() };
     let rt = Runtime::new(&img, &file, cfg)?;
     let mut over = BTreeMap::new();
     over.insert("__libc_start_main".to_string(), add_import(&rt, "__libc_start_main", libc_start_main));
@@ -643,13 +694,32 @@ fn main() -> Result<()> {
 // ---- crash triage lines (parsed by recomp-triage) ------------------------------------------
 
 static SNAP: [AtomicU64; 17] = [const { AtomicU64::new(0) }; 17];
+thread_local! {
+    /// Guest registers at this host thread's last import call (the VEH runs on the faulting thread).
+    static TSNAP: std::cell::Cell<Option<[u64; 17]>> = const { std::cell::Cell::new(None) };
+    /// This host thread's last import calls.
+    static TTRACE: std::cell::RefCell<VecDeque<String>> = const { std::cell::RefCell::new(VecDeque::new()) };
+}
 
-/// Remember the guest registers at the latest import call (diagnostic; racy on purpose).
 fn snap(c: &CRegs) {
+    let mut s = [0u64; 17];
     for i in 0..16 {
         SNAP[i].store(c.gpr[i], Ordering::Relaxed);
+        s[i] = c.gpr[i];
     }
     SNAP[16].store(c.rip, Ordering::Relaxed);
+    s[16] = c.rip;
+    TSNAP.with(|t| t.set(Some(s)));
+}
+
+fn trace_thread(name: &str) {
+    TTRACE.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.len() >= 40 {
+            t.pop_front();
+        }
+        t.push_back(name.to_string());
+    });
 }
 
 #[link(name = "kernel32")]
@@ -662,11 +732,20 @@ extern "system" {
 
 fn triage_lines() {
     let g = g();
-    let gp: Vec<u64> = (0..16).map(|i| SNAP[i].load(Ordering::Relaxed)).collect();
+    let mine = TSNAP.with(|t| t.get());
+    let gp: Vec<u64> = match mine {
+        Some(s) => s[..16].to_vec(),
+        None => (0..16).map(|i| SNAP[i].load(Ordering::Relaxed)).collect(),
+    };
     let ok = |a: u64| a >= 0x1000 && g.rt.mem.contains(a, 8);
     let rd = |a: u64| if ok(a) { g.rt.mem.read_u64(a) } else { 0 };
     let (rsp, rbp, rdi) = (gp[4], gp[5], gp[7]);
-    say("guest state is as of the last import call (the host crash point is not tracked)");
+    if mine.is_some() {
+        say(&format!("guest state is as of this host thread's ({:?}) last import call", std::thread::current().id()));
+        TTRACE.with(|t| say(&format!("this thread's last imports: {}", t.borrow().iter().cloned().collect::<Vec<_>>().join(" "))));
+    } else {
+        say("guest state is as of the last import call on any thread (this thread made none)");
+    }
     say(&format!("guest rip: {:#x}", rd(rsp)));
     let names = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
     let regs: Vec<String> = names.iter().zip(&gp).map(|(n, v)| format!("{n}={v:#x}")).collect();
@@ -687,6 +766,16 @@ fn triage_lines() {
     }
     say(&format!("guest chain: {}", chain.iter().map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(" ")));
     say(&format!("guest this: ptr={rdi:#x} vtable={:#x}", rd(rdi)));
+    // frame pointers are often omitted: list every stack slot that holds a code address
+    let (tlo, thi) = (TEXT.0.load(Ordering::Relaxed), TEXT.1.load(Ordering::Relaxed));
+    let mut scan = vec![];
+    for i in 0..256u64 {
+        let v = rd(rsp + 8 * i);
+        if v >= tlo && v < thi {
+            scan.push(format!("+{:#x}:{v:#x}", 8 * i));
+        }
+    }
+    say(&format!("guest stack code addrs: {}", scan.join(" ")));
     unsafe {
         let p = GetCurrentProcess();
         let mut mods = [0isize; 512];

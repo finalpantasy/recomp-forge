@@ -33,6 +33,9 @@ struct Inputs {
     /// Skip RTTI scan of the ELF
     #[arg(long)]
     no_rtti: bool,
+    /// names.json from recomp-names; prints name, rule and confidence next to guest functions
+    #[arg(long)]
+    names: Option<PathBuf>,
     /// Machine-readable output on stdout
     #[arg(long)]
     json: bool,
@@ -40,7 +43,7 @@ struct Inputs {
 
 impl Inputs {
     fn paths(&self) -> Paths {
-        Paths { work: self.work.clone(), map: self.map.clone(), program: self.program.clone(), elf: self.elf.clone(), c_dir: self.c_dir.clone(), game_log: self.game_log.clone(), no_rtti: self.no_rtti }
+        Paths { work: self.work.clone(), map: self.map.clone(), program: self.program.clone(), elf: self.elf.clone(), c_dir: self.c_dir.clone(), game_log: self.game_log.clone(), no_rtti: self.no_rtti, names: self.names.clone() }
     }
 }
 

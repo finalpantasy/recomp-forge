@@ -46,7 +46,7 @@ pub fn tools() -> Vec<Tool> {
         tool(
             "open_binary",
             "Load an ELF or PE file (read-only) and return a handle, arch and counts. Optional program.json from recomp-cfg or an exporter replaces discovery. Reopening the same path returns the cached handle.",
-            json!({"path": {"type": "string"}, "program": {"type": "string", "description": "Path to program.json (optional)"}}),
+            json!({"path": {"type": "string"}, "program": {"type": "string", "description": "Path to program.json (optional)"}, "names": {"type": "string", "description": "Path to names.json from recomp-names (optional)"}}),
             &["path"],
         ),
         tool(
@@ -107,6 +107,24 @@ pub fn tools() -> Vec<Tool> {
             "coverage",
             "Instruction mnemonics the lifter does not handle, with counts and first address. Whole program (can take seconds on large binaries) or one function via `addr`.",
             json!({"handle": handle, "addr": addr, "offset": off, "limit": lim}),
+            &["handle"],
+        ),
+        tool(
+            "load_names",
+            "Load a names.json from recomp-names for this handle. function_info then returns a generated block (name, rule, confidence, evidence) and uses it as the name of unnamed functions.",
+            json!({"handle": handle, "path": {"type": "string"}}),
+            &["handle", "path"],
+        ),
+        tool(
+            "find_function",
+            "Name to address: case-insensitive regex over the generated names, with rule, confidence and evidence. Optional min_confidence and rule filters. Needs load_names. Paged.",
+            json!({"handle": handle, "name_pattern": {"type": "string", "description": "Regex"}, "min_confidence": {"type": "number"}, "rule": {"type": "string"}, "offset": off, "limit": lim}),
+            &["handle", "name_pattern"],
+        ),
+        tool(
+            "names_stats",
+            "Counts of generated names per rule and confidence band, the loggers found and the share of unnamed functions named.",
+            json!({"handle": handle}),
             &["handle"],
         ),
     ]

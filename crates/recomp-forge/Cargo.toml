@@ -1,0 +1,28 @@
+[package]
+name = "recomp-forge"
+description = "Front door for recomp-forge: inspect a game binary, say which tools apply and the commands to run, list the tool catalog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "recomp_forge"
+
+[[bin]]
+name = "recomp-forge"
+path = "src/main.rs"
+
+[dependencies]
+recomp-core.workspace = true
+recomp-cfg = { path = "../recomp-cfg" }
+recomp-rtti = { path = "../recomp-rtti" }
+recomp-sniff = { path = "../recomp-sniff" }
+object.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+memmap2 = "0.9"

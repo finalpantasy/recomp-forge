@@ -152,3 +152,20 @@ fn where_reports_callers_callees_strings() {
 fn csrc_estimate_is_public() {
     assert!(csrc::parse_function("void f_1(a) {\n}\n", "f_1").unwrap().is_empty());
 }
+
+#[test]
+fn names_label_unnamed_functions() {
+    let mut c = ctx();
+    let nf = recomp_names::NamesFile::from_json(
+        &json!({"schema": 1, "tool": "t", "arch": "x86_64", "stats": {"functions": 3, "unnamed_functions": 2, "named": 1, "share_of_unnamed": 0.5, "by_rule": {}, "loggers": [], "seconds_scan": 0.0, "seconds_rules": 0.0},
+            "names": [{"addr": "0x1000", "name": "Widget::vfunc_2", "ident": "Widget_vfunc_2", "confidence": 0.9, "rule": "vtable-slot", "evidence": "x"}]})
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(c.prog.as_mut().unwrap().apply_names(&nf), 1);
+    let w = whereis::analyze(&c, "f_1100", 0);
+    assert_eq!(w.callees[0], "Widget::vfunc_2 [vtable-slot 0.90] (f_1000)");
+    let w = whereis::analyze(&c, "Widget::vfunc_2", 0);
+    assert_eq!(w.entry, Some(0x1000));
+    assert!(whereis::render(&w).contains("vtable-slot 0.90"));
+}

@@ -42,7 +42,7 @@ in the tool result's text content; they are shown here in the order the test run
 
 ### open_binary
 
-Load an ELF or PE file. Optional `program` (a program.json) replaces discovery.
+Load an ELF or PE file. Optional `program` (a program.json) replaces discovery. Optional `names` (a names.json from `recomp-names`) is loaded as by `load_names`.
 
 ```json
 {"path": "fixture.elf"}
@@ -150,6 +150,41 @@ first address. Whole program (a few seconds on 160k functions) or one function w
 ```
 ```json
 {"arch":"x86_64","functions_scanned":2,"instructions":6,"unhandled":0,"ms":0,"total":0,"offset":0,"returned":0,"items":[]}
+```
+
+### load_names
+
+Load a `names.json` written by `recomp-names` for a handle (or pass `names` to `open_binary`).
+`function_info` then adds a `generated` block (name, rule, confidence, evidence, alternatives)
+and uses the generated name when the function has no name of its own.
+
+```json
+{"handle": "b1", "path": "names.json"}
+```
+```json
+{"path":"names.json","names":2,"tool":"recomp-names 0.1.0"}
+```
+
+### find_function
+
+Name to address. Case-insensitive regex over the generated names; optional `min_confidence`
+and `rule` filters; paged like the other lists. Fails with a message naming `load_names` when
+no names are loaded.
+
+```json
+{"handle": "b1", "name_pattern": "^Widget::", "min_confidence": 0.6}
+```
+```json
+{"total":1,"offset":0,"returned":1,"items":[{"addr":"0x401000","name":"Widget::update","rule":"log","confidence":0.8,"evidence":"..."}]}
+```
+
+### names_stats
+
+Named count, share of unnamed functions named, counts per rule, the loggers `recomp-names`
+found, and counts per confidence band (`0.8+`, `0.6-0.8`, `0.4-0.6`, `below 0.4`).
+
+```json
+{"handle": "b1"}
 ```
 
 ### cfg_build

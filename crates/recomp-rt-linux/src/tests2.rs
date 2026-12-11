@@ -482,3 +482,51 @@ fn pthread_exit_returns_its_value_to_join() {
     assert_eq!(imp(&rt, &mut r, "pthread_join", &[rt.mem.read_u64(tid), ret]), 0);
     assert_eq!(rt.mem.read_u64(ret), 0x55);
 }
+
+#[test]
+fn big_anonymous_mmap_is_reserved_and_committed_on_touch() {
+    use crate::mem::{GuestMem, PAGE};
+    let m = GuestMem::reserve(0x1000_0000, PAGE, 1 << 30).unwrap();
+    let a = m.arena_reserve(256 << 20, 1 << 16).unwrap();
+    // a small allocation after it is committed as usual and lies past the reserved range
+    let s = m.arena_alloc(64, 16).unwrap();
+    assert!(s >= a + (256 << 20));
+    assert!(m.write_u64(s, 7));
+    // the reserved range: commit the chunk the "fault" names, then the bytes read as zero and take writes
+    let mid = a + (100 << 20) + 24;
+    let host = m.ptr(mid, 8).unwrap() as u64;
+    assert!(m.commit_fault(host));
+    assert_eq!(m.read_u64(mid), 0);
+    assert!(m.write_u64(mid, 0x1234));
+    assert_eq!(m.read_u64(mid), 0x1234);
+    // past the bump pointer: not handed out, so not committed
+    let past = m.ptr(s + (4 << 20), 8).unwrap() as u64;
+    assert!(!m.commit_fault(past));
+    // decommit drops the page; recommitting reads zero again
+    let page = mid & !(PAGE - 1);
+    assert!(m.decommit(page, PAGE));
+    assert!(m.commit_fault(host));
+    assert_eq!(m.read_u64(mid), 0);
+}
+
+#[test]
+fn host_call_restores_rsp_after_many_guest_callbacks() {
+    // a lifted callee pops its return address on `ret`; rt.call must leave rsp where it was and never
+    // write above it (qsort ran its comparator 1500 times on one register copy)
+    struct P;
+    impl Dispatch for P {
+        fn call(&self, rt: &Arc<Runtime>, r: &mut Regs, _t: u64) {
+            assert_eq!(rt.mem.read_u64(r.gpr[RSP]), RETURN_SENTINEL);
+            r.gpr[RSP] += 8;
+        }
+    }
+    let (rt, mut r) = rt_with(PathMap::default());
+    rt.set_dispatch(Arc::new(P));
+    let sp = r.gpr[RSP];
+    rt.mem.write_u64(sp, 0xabcd);
+    for _ in 0..50 {
+        rt.call(&mut r, BASE + 0x1600);
+    }
+    assert_eq!(r.gpr[RSP], sp);
+    assert_eq!(rt.mem.read_u64(sp), 0xabcd);
+}
