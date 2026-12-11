@@ -1,0 +1,18 @@
+[package]
+name = "recomp-boot-linux"
+description = "Host loader for a whole-program recompiled Linux x86-64 ELF: maps the image, applies dynamic relocations, builds the System V process stack, runs the lifted entry on recomp-rt-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "recomp-boot-linux"
+path = "src/main.rs"
+
+[dependencies]
+recomp-rt-linux = { path = "../recomp-rt-linux" }
+object.workspace = true
+anyhow.workspace = true
+clap.workspace = true

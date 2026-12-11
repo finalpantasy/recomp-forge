@@ -1,0 +1,518 @@
+//! recomp-boot-linux: run a whole-program recompiled Linux x86-64 ELF as a native process.
+//!
+//! The lifted C is built into a DLL (with `c/hooks.c`); this binary maps the ELF image into
+//! `recomp-rt-linux` guest memory, applies the dynamic relocations (imports become host stubs,
+//! imported data objects get zeroed blocks), builds the System V process stack, and runs the
+//! guest entry. `__libc_start_main` is provided here: it runs the init arrays, calls `main`, and
+//! leaves through `exit`.
+use anyhow::{bail, Context, Result};
+use clap::Parser;
+use object::{Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget, SymbolKind};
+use recomp_rt_linux::elf::ElfImage;
+use recomp_rt_linux::regs::*;
+use recomp_rt_linux::runtime::{Config, Import, Kind, PathMap, STUB_BASE, STUB_SIZE};
+use recomp_rt_linux::syscall::syscall_insn;
+use recomp_rt_linux::{Dispatch, Runtime};
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::c_void;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+#[derive(Parser)]
+struct Args {
+    /// The ELF that was lifted
+    elf: PathBuf,
+    /// The DLL built from the lifted C plus c/hooks.c
+    #[arg(long)]
+    lib: PathBuf,
+    /// Host directory the guest sees as /game (read only by convention)
+    #[arg(long)]
+    game_dir: PathBuf,
+    /// Host directory the guest sees as /home/ats
+    #[arg(long)]
+    home_dir: PathBuf,
+    /// Log file (runtime log, import trace, stop reason)
+    #[arg(long)]
+    log: PathBuf,
+    /// Stop after this many seconds
+    #[arg(long, default_value_t = 540)]
+    seconds: u64,
+    /// Guest argv after argv[0]
+    #[arg(last = true)]
+    guest_args: Vec<String>,
+}
+
+// ---- C side ------------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone)]
+struct CRegs {
+    gpr: [u64; 16],
+    rip: u64,
+    rflags: u64,
+    xmm: [[u64; 2]; 16],
+    mxcsr: u64,
+    x87: [u64; 8],
+    x87_top: u64,
+    x87_sw: u64,
+}
+
+#[repr(C)]
+struct CMem {
+    base: *mut u8,
+    guest_base: u64,
+    size: u64,
+}
+
+type DispFn = extern "C" fn(*mut CRegs, *mut CMem, u64, u64);
+type UnhFn = extern "C" fn(*mut CRegs, u64, u32, u64);
+type SysFn = extern "C" fn(*mut CRegs, u64);
+type CallFn = extern "C" fn(*mut CRegs, *mut CMem, u64, u64) -> i32;
+type SetHooks = extern "C" fn(DispFn, UnhFn, SysFn);
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryA(p: *const u8) -> *mut c_void;
+    fn GetProcAddress(h: *mut c_void, n: *const u8) -> *mut c_void;
+    fn GetLastError() -> u32;
+}
+
+struct Globals {
+    rt: Arc<Runtime>,
+    call: CallFn,
+    mem: *mut CMem,
+    log: Mutex<std::fs::File>,
+    trace: Mutex<VecDeque<String>>,
+    counts: Mutex<BTreeMap<String, u64>>,
+    calls: AtomicU64,
+    init: InitInfo,
+}
+unsafe impl Send for Globals {}
+unsafe impl Sync for Globals {}
+static G: OnceLock<Globals> = OnceLock::new();
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+fn g() -> &'static Globals {
+    G.get().expect("globals")
+}
+
+fn to_regs(c: &CRegs, fs: u64) -> Regs {
+    Regs { gpr: c.gpr, rip: c.rip, rflags: c.rflags, xmm: c.xmm, fs_base: fs }
+}
+fn from_regs(c: &mut CRegs, r: &Regs) {
+    c.gpr = r.gpr;
+    c.rip = r.rip;
+    c.rflags = r.rflags;
+    c.xmm = r.xmm;
+}
+fn new_cregs(r: &Regs) -> CRegs {
+    CRegs {
+        gpr: r.gpr,
+        rip: r.rip,
+        rflags: r.rflags,
+        xmm: r.xmm,
+        mxcsr: 0x1f80,
+        x87: [0; 8],
+        x87_top: 0,
+        x87_sw: 0,
+    }
+}
+
+fn say(s: &str) {
+    if let Some(g) = G.get() {
+        let _ = writeln!(g.log.lock().unwrap(), "{s}");
+    }
+    eprintln!("{s}");
+}
+
+/// Print the runtime log tail, the last import calls and the per-import counts, then exit.
+fn stop(why: &str, code: i32) -> ! {
+    if STOPPING.swap(true, Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_secs(5));
+        std::process::exit(code);
+    }
+    let g = g();
+    drain_log();
+    say(&format!("STOP: {why}"));
+    say(&format!("import calls so far: {}", g.calls.load(Ordering::Relaxed)));
+    say("last import calls (oldest first):");
+    for l in g.trace.lock().unwrap().iter() {
+        say(&format!("  {l}"));
+    }
+    let mut counts: Vec<_> = g.counts.lock().unwrap().iter().map(|(k, v)| (*v, k.clone())).collect();
+    counts.sort_by(|a, b| b.cmp(a));
+    say("most called imports:");
+    for (n, k) in counts.iter().take(25) {
+        say(&format!("  {n:>10} {k}"));
+    }
+    let _ = g.log.lock().unwrap().flush();
+    std::process::exit(code)
+}
+
+fn drain_log() {
+    let g = g();
+    let lines: Vec<String> = std::mem::take(&mut *g.rt.log.lock().unwrap());
+    let mut f = g.log.lock().unwrap();
+    for l in lines {
+        let _ = writeln!(f, "rt: {l}");
+    }
+    let _ = f.flush();
+}
+
+extern "C" fn hook_unhandled(r: *mut CRegs, addr: u64, word: u32, _fs: u64) {
+    let rsp = unsafe { (*r).gpr[RSP] };
+    stop(&format!("unhandled instruction at {addr:#x} (word {word:#010x}), rsp {rsp:#x}"), 98);
+}
+
+extern "C" fn hook_syscall(r: *mut CRegs, fs: u64) {
+    let g = g();
+    let c = unsafe { &mut *r };
+    let mut regs = to_regs(c, fs);
+    let nr = regs.gpr[RAX];
+    note(&format!("syscall {nr}"));
+    syscall_insn(&g.rt, &mut regs);
+    from_regs(c, &regs);
+    if let Some(code) = g.rt.exited() {
+        stop(&format!("guest exit via syscall, code {code}"), code as i32);
+    }
+}
+
+fn note(name: &str) {
+    let g = g();
+    g.calls.fetch_add(1, Ordering::Relaxed);
+    *g.counts.lock().unwrap().entry(name.to_string()).or_default() += 1;
+    let mut t = g.trace.lock().unwrap();
+    if t.len() >= 60 {
+        t.pop_front();
+    }
+    t.push_back(name.to_string());
+}
+
+extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64, fs: u64) {
+    let g = g();
+    let name = g.rt.imports.read().unwrap().at(target).map(|i| i.name.clone());
+    match name {
+        None => {
+            if (g.call)(r, m, target, fs) != 0 {
+                let rsp = unsafe { (*r).gpr[RSP] };
+                let ret = g.rt.mem.read_u64(rsp);
+                stop(
+                    &format!("unresolved indirect target {target:#x} (return address {ret:#x}, rsp {rsp:#x})"),
+                    99,
+                );
+            }
+        }
+        Some(name) => {
+            note(&name);
+            let c = unsafe { &mut *r };
+            let mut regs = to_regs(c, fs);
+            g.rt.invoke(&mut regs, target);
+            from_regs(c, &regs);
+            c.gpr[RSP] += 8; // the import returns: pop the return address the call pushed
+            if let Some(to) = recomp_rt_linux::boot::take_longjmp() {
+                stop(&format!("longjmp to {to:#x} via {name}: unwinding lifted C frames is not implemented"), 96);
+            }
+            if let Some(code) = g.rt.exited() {
+                stop(&format!("guest exit via {name}, code {code}"), code as i32);
+            }
+        }
+    }
+}
+
+struct Disp;
+impl Dispatch for Disp {
+    fn call(&self, _rt: &Arc<Runtime>, regs: &mut Regs, target: u64) {
+        let g = g();
+        let mut c = new_cregs(regs);
+        if (g.call)(&mut c, g.mem, target, regs.fs_base) != 0 {
+            stop(&format!("host call to unresolved guest address {target:#x}"), 99);
+        }
+        regs.gpr = c.gpr;
+        regs.rip = c.rip;
+        regs.rflags = c.rflags;
+        regs.xmm = c.xmm;
+    }
+}
+
+// ---- process setup -------------------------------------------------------------------------
+
+#[derive(Default)]
+struct InitInfo {
+    preinit: Vec<u64>,
+    init: Option<u64>,
+    init_array: Vec<u64>,
+}
+
+fn add_import(rt: &Runtime, name: &str, f: recomp_rt_linux::HostFn) -> u64 {
+    let mut t = rt.imports.write().unwrap();
+    t.imports.push(Import { name: name.to_string(), kind: Kind::Forwarded, f });
+    STUB_BASE + (t.imports.len() as u64 - 1) * STUB_SIZE
+}
+
+fn libc_start_main(rt: &Arc<Runtime>, r: &mut Regs) {
+    let (main, argc, argv, init) = (r.arg(0), r.arg(1), r.arg(2), r.arg(3));
+    let envp = argv + (argc + 1) * 8;
+    let info = &g().init;
+    rt.log(format!("__libc_start_main: main {main:#x} argc {argc} init {init:#x}"));
+    let mut run = |r: &mut Regs, f: u64, what: &str| {
+        rt.log(format!("init: {what} {f:#x}"));
+        r.gpr[RDI] = argc;
+        r.gpr[RSI] = argv;
+        r.gpr[RDX] = envp;
+        rt.call(r, f);
+    };
+    for &f in &info.preinit {
+        run(r, f, "preinit");
+    }
+    if init != 0 {
+        run(r, init, "init (from libc_start_main)");
+    } else {
+        if let Some(f) = info.init {
+            run(r, f, ".init");
+        }
+        for &f in &info.init_array {
+            run(r, f, "init_array");
+        }
+    }
+    drain_log();
+    say("init done, calling main");
+    r.gpr[RDI] = argc;
+    r.gpr[RSI] = argv;
+    r.gpr[RDX] = envp;
+    rt.call(r, main);
+    let code = r.gpr[RAX] as i32;
+    if rt.exited().is_none() {
+        let base = r.clone();
+        recomp_rt_linux::boot::run_exit(rt, &base, code);
+    }
+}
+
+fn std_index(n: &str) -> Option<usize> {
+    ["stdin", "stdout", "stderr"].iter().position(|s| *s == n)
+}
+
+struct Reloc {
+    kind: &'static str,
+    n: u64,
+}
+
+fn load_image(rt: &Arc<Runtime>, file: &[u8], over: &BTreeMap<String, u64>) -> Result<(InitInfo, Vec<Reloc>, Vec<String>)> {
+    let obj = object::File::parse(file).context("parse ELF")?;
+    let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let mut notes = vec![];
+    let mut objs: BTreeMap<String, u64> = BTreeMap::new();
+    let dsyms: std::collections::HashMap<_, _> = obj.dynamic_symbols().map(|s| (s.index(), s)).collect();
+    if let Some(rels) = obj.dynamic_relocations() {
+        for (off, rel) in rels {
+            let RelocationFlags::Elf { r_type } = rel.flags() else { continue };
+            let sym = match rel.target() {
+                RelocationTarget::Symbol(i) => dsyms.get(&i),
+                _ => None,
+            };
+            let name = sym.as_ref().and_then(|s| s.name().ok()).unwrap_or("").to_string();
+            let defined = sym.as_ref().map_or(false, |s| !s.is_undefined());
+            let is_data = sym.as_ref().map_or(false, |s| s.kind() == SymbolKind::Data);
+            let bump = |c: &mut BTreeMap<&'static str, u64>, k: &'static str| *c.entry(k).or_default() += 1;
+            match r_type {
+                8 => {
+                    rt.mem.write_u64(off, rel.addend() as u64);
+                    bump(&mut counts, "RELATIVE");
+                }
+                6 | 7 | 1 => {
+                    let v = if defined {
+                        sym.as_ref().unwrap().address().wrapping_add(if r_type == 1 { rel.addend() as u64 } else { 0 })
+                    } else if is_data {
+                        let a = *objs.entry(name.clone()).or_insert_with(|| {
+                            let a = rt.mem.arena_alloc(4096, 64).unwrap_or(0);
+                            if let Some(i) = std_index(&name) {
+                                rt.mem.write_u64(a, recomp_rt_linux::stdio::std_stream(rt, i));
+                            }
+                            a
+                        });
+                        a.wrapping_add(if r_type == 1 { rel.addend() as u64 } else { 0 })
+                    } else if name.is_empty() {
+                        0
+                    } else if let Some(&o) = over.get(&name) {
+                        o
+                    } else {
+                        rt.import_addr(&name)
+                    };
+                    rt.mem.write_u64(off, v);
+                    bump(&mut counts, if r_type == 7 { "JUMP_SLOT" } else if r_type == 6 { "GLOB_DAT" } else { "64" });
+                }
+                5 => {
+                    // COPY: the symbol's initial value comes from the shared object; leave zeros
+                    // but give pointer-valued FILE* globals a nonzero block.
+                    if let Some(i) = std_index(&name) {
+                        rt.mem.write_u64(off, recomp_rt_linux::stdio::std_stream(rt, i));
+                    }
+                    notes.push(format!("COPY reloc {name} at {off:#x}"));
+                    bump(&mut counts, "COPY");
+                }
+                37 => {
+                    notes.push(format!("IRELATIVE at {off:#x} not applied"));
+                    bump(&mut counts, "IRELATIVE");
+                }
+                t => {
+                    notes.push(format!("reloc type {t} ({name}) at {off:#x} not applied"));
+                    bump(&mut counts, "other");
+                }
+            }
+        }
+    }
+    let arr = |name: &str| -> Vec<u64> {
+        let Some(s) = obj.section_by_name(name) else { return vec![] };
+        (0..s.size() / 8).map(|i| rt.mem.read_u64(s.address() + i * 8)).filter(|&a| a != 0 && a != u64::MAX).collect()
+    };
+    let info = InitInfo {
+        preinit: arr(".preinit_array"),
+        init: obj.section_by_name(".init").map(|s| s.address()),
+        init_array: arr(".init_array"),
+    };
+    Ok((info, counts.into_iter().map(|(kind, n)| Reloc { kind, n }).collect(), notes))
+}
+
+fn main() -> Result<()> {
+    let a = Args::parse();
+    let file = std::fs::read(&a.elf).context("read ELF")?;
+    let img = ElfImage::parse(&file)?;
+    let mut path_map = PathMap::default();
+    path_map.rules.push(("/game".into(), a.game_dir.clone()));
+    path_map.rules.push(("/home/ats".into(), a.home_dir.clone()));
+    let cfg = Config { arena_len: 3 << 30, path_map, ..Default::default() };
+    let rt = Runtime::new(&img, &file, cfg)?;
+    let mut over = BTreeMap::new();
+    over.insert("__libc_start_main".to_string(), add_import(&rt, "__libc_start_main", libc_start_main));
+    let (init, relocs, notes) = load_image(&rt, &file, &over)?;
+
+    let lib = unsafe { LoadLibraryA(format!("{}\0", a.lib.display()).as_ptr()) };
+    if lib.is_null() {
+        bail!("LoadLibrary {} failed: error {}", a.lib.display(), unsafe { GetLastError() });
+    }
+    let sym = |n: &str| -> Result<*mut c_void> {
+        let p = unsafe { GetProcAddress(lib, format!("{n}\0").as_ptr()) };
+        if p.is_null() {
+            bail!("missing export {n}");
+        }
+        Ok(p)
+    };
+    let call: CallFn = unsafe { std::mem::transmute(sym("rfb_call")?) };
+    let set_hooks: SetHooks = unsafe { std::mem::transmute(sym("rfb_set_hooks")?) };
+    let base = rt.mem.ptr(rt.mem.guest_base, 1).context("guest base pointer")?;
+    let cmem = Box::into_raw(Box::new(CMem { base, guest_base: rt.mem.guest_base, size: rt.mem.size }));
+    if let Some(d) = a.log.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::create_dir_all(&a.home_dir)?;
+    let log = std::fs::File::create(&a.log)?;
+    let ok = G
+        .set(Globals {
+            rt: rt.clone(),
+            call,
+            mem: cmem,
+            log: Mutex::new(log),
+            trace: Mutex::new(VecDeque::new()),
+            counts: Mutex::new(BTreeMap::new()),
+            calls: AtomicU64::new(0),
+            init,
+        })
+        .is_ok();
+    assert!(ok);
+    set_hooks(hook_dispatch, hook_unhandled, hook_syscall);
+    rt.set_dispatch(Arc::new(Disp));
+
+    say(&format!(
+        "image {:#x}..{:#x}, entry {:#x}, relocs: {}",
+        img.span().0,
+        img.span().1,
+        img.entry,
+        relocs.iter().map(|r| format!("{} {}", r.kind, r.n)).collect::<Vec<_>>().join(", ")
+    ));
+    for n in notes.iter().take(40) {
+        say(&format!("note: {n}"));
+    }
+    let imports = rt.imports.read().unwrap().imports.len();
+    let missing: Vec<String> = rt
+        .imports
+        .read()
+        .unwrap()
+        .imports
+        .iter()
+        .filter(|i| i.kind == Kind::Missing)
+        .map(|i| i.name.clone())
+        .collect();
+    say(&format!("imports bound {imports}, missing {}", missing.len()));
+    for m in &missing {
+        say(&format!("missing import: {m}"));
+    }
+
+    // Process stack: strings, AT_RANDOM bytes, then argc/argv/envp/auxv.
+    let mut regs = rt.new_main_regs().context("main stack")?;
+    let mut sp = regs.gpr[RSP];
+    let mut push_str = |s: &str, sp: &mut u64| -> u64 {
+        *sp -= s.len() as u64 + 1;
+        rt.mem.write(*sp, s.as_bytes());
+        rt.mem.write(*sp + s.len() as u64, &[0]);
+        *sp
+    };
+    let argv0 = "/game/bin/linux_x64/amtrucks";
+    let mut argv = vec![push_str(argv0, &mut sp)];
+    for s in &a.guest_args {
+        argv.push(push_str(s, &mut sp));
+    }
+    let env = ["HOME=/home/ats", "USER=ats", "PWD=/game", "LANG=en_US.UTF-8", "PATH=/usr/bin:/bin", "SHELL=/bin/sh"];
+    let envp: Vec<u64> = env.iter().map(|s| push_str(s, &mut sp)).collect();
+    sp -= 16;
+    sp &= !0xf;
+    rt.mem.write(sp, &[0x5a; 16]);
+    let random = sp;
+    let phdr = img.segments.first().map_or(0, |s| s.vaddr) + 64;
+    let auxv: [(u64, u64); 9] =
+        [(33, 0), (6, 4096), (3, phdr), (4, 56), (5, 0), (9, img.entry), (23, 0), (25, random), (0, 0)];
+    let mut items: Vec<u64> = vec![argv.len() as u64];
+    items.extend(&argv);
+    items.push(0);
+    items.extend(&envp);
+    items.push(0);
+    for (k, v) in auxv {
+        items.push(k);
+        items.push(v);
+    }
+    sp = (sp - items.len() as u64 * 8) & !0xf;
+    for (i, v) in items.iter().enumerate() {
+        rt.mem.write_u64(sp + i as u64 * 8, *v);
+    }
+    regs.gpr[RSP] = sp;
+    regs.gpr[RDX] = 0;
+    regs.rip = img.entry;
+    say(&format!("guest stack at {sp:#x}, argc {}, starting at entry {:#x}", argv.len(), img.entry));
+
+    // Watchdog and log drainer.
+    let secs = a.seconds;
+    std::thread::spawn(move || {
+        let t = std::time::Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            drain_log();
+            if t.elapsed().as_secs() >= secs {
+                stop(&format!("time limit {secs} s"), 124);
+            }
+        }
+    });
+    let rt2 = rt.clone();
+    let cmem_addr = cmem as usize;
+    let h = std::thread::Builder::new().stack_size(1 << 30).spawn(move || {
+        let regs = regs;
+        let mut c = new_cregs(&regs);
+        let rc = (call)(&mut c, cmem_addr as *mut CMem, rt2.entry, regs.fs_base);
+        if rc != 0 {
+            stop(&format!("entry {:#x} has no lifted function", rt2.entry), 99);
+        }
+        stop("entry returned", 0);
+    })?;
+    let _ = h.join();
+    stop("loader thread ended", 1);
+}

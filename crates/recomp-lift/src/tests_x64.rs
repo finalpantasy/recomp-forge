@@ -319,3 +319,139 @@ fn x87_fistp_fisttp_widths_and_indefinite() {
     let (_, m) = exec(&[0xdf, 0x1f], &[(7, 0x7000), (X87_ST0, f64b(-300.0))]);
     assert_eq!(m.read(0x7000, 2), (-300i16) as u16 as u64);
 }
+
+// ---- Linux boot additions: syscall, sahf/lahf/cld, palignr, pmaddwd, pabs*, addsubps, x87 m80.
+// The SSE ones are checked against the host CPU's own instruction (core::arch) on x86-64 hosts.
+
+fn h(lo: u64, hi: u64) -> [u8; 16] {
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&lo.to_le_bytes());
+    b[8..].copy_from_slice(&hi.to_le_bytes());
+    b
+}
+
+fn q(b: [u8; 16]) -> (u64, u64) {
+    (
+        u64::from_le_bytes(b[..8].try_into().unwrap()),
+        u64::from_le_bytes(b[8..].try_into().unwrap()),
+    )
+}
+
+const A: (u64, u64) = (0x8000_7fff_ffff_0001, 0xfedc_ba98_7654_3210);
+const B: (u64, u64) = (0x8000_8000_0003_fffd, 0x0123_4567_89ab_cdef);
+
+#[cfg(target_arch = "x86_64")]
+mod host {
+    use std::arch::x86_64::*;
+    #[target_feature(enable = "ssse3,sse3")]
+    pub unsafe fn run(op: &str, a: [u8; 16], b: [u8; 16]) -> [u8; 16] {
+        let (x, y): (__m128i, __m128i) = (std::mem::transmute(a), std::mem::transmute(b));
+        let r: __m128i = match op {
+            "palignr3" => _mm_alignr_epi8::<3>(x, y),
+            "palignr8" => _mm_alignr_epi8::<8>(x, y),
+            "palignr13" => _mm_alignr_epi8::<13>(x, y),
+            "palignr16" => _mm_alignr_epi8::<16>(x, y),
+            "palignr20" => _mm_alignr_epi8::<20>(x, y),
+            "palignr40" => _mm_alignr_epi8::<40>(x, y),
+            "pmaddwd" => _mm_madd_epi16(x, y),
+            "pabsb" => _mm_abs_epi8(y),
+            "pabsw" => _mm_abs_epi16(y),
+            "pabsd" => _mm_abs_epi32(y),
+            "addsubps" => std::mem::transmute(_mm_addsub_ps(std::mem::transmute(x), std::mem::transmute(y))),
+            "addsubpd" => std::mem::transmute(_mm_addsub_pd(std::mem::transmute(x), std::mem::transmute(y))),
+            _ => unreachable!(),
+        };
+        std::mem::transmute(r)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn ssse3_sse3_additions_match_the_host_cpu() {
+    // dst = xmm1 (A), src = xmm2 (B); palignr xmm1, xmm2, imm
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("palignr3", vec![0x66, 0x0f, 0x3a, 0x0f, 0xca, 3]),
+        ("palignr8", vec![0x66, 0x0f, 0x3a, 0x0f, 0xca, 8]),
+        ("palignr13", vec![0x66, 0x0f, 0x3a, 0x0f, 0xca, 13]),
+        ("palignr16", vec![0x66, 0x0f, 0x3a, 0x0f, 0xca, 16]),
+        ("palignr20", vec![0x66, 0x0f, 0x3a, 0x0f, 0xca, 20]),
+        ("palignr40", vec![0x66, 0x0f, 0x3a, 0x0f, 0xca, 40]),
+        ("pmaddwd", vec![0x66, 0x0f, 0xf5, 0xca]),
+        ("pabsb", vec![0x66, 0x0f, 0x38, 0x1c, 0xca]),
+        ("pabsw", vec![0x66, 0x0f, 0x38, 0x1d, 0xca]),
+        ("pabsd", vec![0x66, 0x0f, 0x38, 0x1e, 0xca]),
+        ("addsubps", vec![0xf2, 0x0f, 0xd0, 0xca]),
+        ("addsubpd", vec![0x66, 0x0f, 0xd0, 0xca]),
+    ];
+    let fa = (
+        (1.5f32.to_bits() as u64) | (2.25f32.to_bits() as u64) << 32,
+        ((-8.0f32).to_bits() as u64) | (0.125f32.to_bits() as u64) << 32,
+    );
+    let fb = (
+        (0.5f32.to_bits() as u64) | (4.0f32.to_bits() as u64) << 32,
+        (3.0f32.to_bits() as u64) | ((-0.375f32).to_bits() as u64) << 32,
+    );
+    let da = (1.25f64.to_bits(), (-7.5f64).to_bits());
+    let db = (0.75f64.to_bits(), 2.5f64.to_bits());
+    for (name, code) in cases {
+        let (a, b) = match name {
+            "addsubps" => (fa, fb),
+            "addsubpd" => (da, db),
+            _ => (A, B),
+        };
+        let mut i = xmm(1, a.0, a.1).to_vec();
+        i.extend(xmm(2, b.0, b.1));
+        let (s, _) = exec(&code, &i);
+        let want = q(unsafe { host::run(name, h(a.0, a.1), h(b.0, b.1)) });
+        assert_eq!(x(&s, 1), want, "{name}");
+    }
+}
+
+#[test]
+fn sahf_lahf_cld_and_syscall() {
+    // sahf with AH = 0b1101_0101: SF=1 ZF=1 AF=1 PF=1 CF=1
+    let (s, _) = exec(&[0x9e], &[(0, 0xd5 << 8)]);
+    assert_eq!([s.r[CF as usize], s.r[PF as usize], s.r[AF as usize], s.r[ZF as usize], s.r[SF as usize]], [1; 5]);
+    let (s, _) = exec(&[0x9e], &[(0, 0x01 << 8), (ZF, 1), (SF, 1)]);
+    assert_eq!([s.r[CF as usize], s.r[PF as usize], s.r[ZF as usize], s.r[SF as usize]], [1, 0, 0, 0]);
+    // lahf: AH = SF ZF 0 AF 0 PF 1 CF, bits 7 6 5 4 3 2 1 0 = 1 0 0 1 0 1 1 1
+    let (s, _) = exec(&[0x9f], &[(SF, 1), (AF, 1), (PF, 1), (CF, 1), (0, 0x1234_5678)]);
+    assert_eq!(s.r[0], 0x1234_9778, "{:x}", s.r[0]);
+    let (_, _) = exec(&[0xfc], &[]); // cld lifts
+    let f = lift_bytes(&[0x0f, 0x05]);
+    assert!(f.blocks[&0]
+        .insts
+        .iter()
+        .any(|i| matches!(i.op, Op::Unhandled { word: SYSCALL_WORD, .. })));
+}
+
+#[test]
+fn x87_m80_round_trips_and_has_the_extended_layout() {
+    // fld qword [rsi] ; fstp tbyte [rdi]
+    let f = lift_bytes(&[0xdd, 0x06, 0xdb, 0x3f]);
+    for (v, mant, se) in [
+        (1.0f64, 0x8000_0000_0000_0000u64, 0x3fffu64),
+        (-2.5, 0xa000_0000_0000_0000, 0xc000),
+        (0.0, 0, 0),
+        (f64::INFINITY, 0x8000_0000_0000_0000, 0x7fff),
+        (1.0e300, 0, 0), // mantissa checked by the round trip below
+    ] {
+        let mut st = State { r: [0; NUM_REGS] };
+        st.r[6] = 0x9000;
+        st.r[7] = 0xa000;
+        let mut mem = Mem::new(3);
+        mem.write(0x9000, v.to_bits(), 8);
+        let o = run(&f, st, mem, 1000).unwrap();
+        if v != 1.0e300 {
+            assert_eq!(o.mem.read(0xa000, 8), mant, "{v}");
+            assert_eq!(o.mem.read(0xa008, 2), se, "{v}");
+        }
+        // fld tbyte [rdi] ; fstp qword [rdx]: back to the same bits
+        let g = lift_bytes(&[0xdb, 0x2f, 0xdd, 0x1a]);
+        let mut st = State { r: [0; NUM_REGS] };
+        st.r[7] = 0xa000;
+        st.r[2] = 0xb000;
+        let o2 = run(&g, st, o.mem.clone(), 1000).unwrap();
+        assert_eq!(o2.mem.read(0xb000, 8), v.to_bits(), "round trip {v}");
+    }
+}

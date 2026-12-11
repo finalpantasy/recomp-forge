@@ -887,6 +887,91 @@ impl Xb {
                 };
                 self.xset(d, r);
             }
+            M::Palignr => {
+                // SSSE3: (dst:src) >> (imm * 8) bits, low 128 bits; a count above 31 gives 0.
+                let d = xd(ins, 0)?;
+                let s = self.xsrc(ins, 1)?;
+                let a = self.xget(d);
+                let k = imm(2) & 0xff;
+                let w = [s.0, s.1, a.0, a.1];
+                let (q, r) = ((k / 8) as usize, (k % 8) * 8);
+                let mut out = [z; 2];
+                for (j, o) in out.iter_mut().enumerate() {
+                    let lo = w.get(j + q).copied();
+                    let hi = w.get(j + q + 1).copied();
+                    let mut acc = lo.unwrap_or(z);
+                    if r != 0 {
+                        acc = self.shr(acc, r);
+                        if let Some(h) = hi {
+                            let h = self.shl(h, 64 - r);
+                            acc = self.or(acc, h);
+                        }
+                    }
+                    *o = acc;
+                }
+                self.xset(d, (out[0], out[1]));
+            }
+            M::Pmaddwd => {
+                let d = xd(ins, 0)?;
+                let b = self.xsrc(ins, 1)?;
+                let a = self.xget(d);
+                let mut l = vec![];
+                for i in 0..4 {
+                    let mut acc = z;
+                    for h in 0..2 {
+                        let x = self.lane(a, i * 2 + h, 16);
+                        let x = self.sext(x, 16);
+                        let y = self.lane(b, i * 2 + h, 16);
+                        let y = self.sext(y, 16);
+                        let p = self.bin(BinOp::Mul, x, y);
+                        acc = self.add(acc, p);
+                    }
+                    l.push(self.and(acc, 0xffff_ffff));
+                }
+                let r = self.pack(&l, 32);
+                self.xset(d, r);
+            }
+            M::Pabsb | M::Pabsw | M::Pabsd => {
+                let d = xd(ins, 0)?;
+                let b = self.xsrc(ins, 1)?;
+                let bits = match mn {
+                    M::Pabsb => 8,
+                    M::Pabsw => 16,
+                    _ => 32,
+                };
+                let mut l = vec![];
+                for i in 0..128 / bits {
+                    let x = self.lane(b, i, bits);
+                    let neg = self.sub(z, x);
+                    let neg = self.and(neg, mask(bits));
+                    let sgn = self.bit(x, bits - 1);
+                    l.push(self.sel(sgn, neg, x));
+                }
+                let r = self.pack(&l, bits);
+                self.xset(d, r);
+            }
+            M::Addsubps | M::Addsubpd => {
+                // SSE3: even lanes subtract, odd lanes add.
+                let d = xd(ins, 0)?;
+                let b = self.xsrc(ins, 1)?;
+                let a = self.xget(d);
+                if mn == M::Addsubpd {
+                    let lo = self.fpop(FpOp::XSub, FTy::D, a.0, b.0, z);
+                    let hi = self.fpop(FpOp::XAdd, FTy::D, a.1, b.1, z);
+                    self.xset(d, (lo, hi));
+                } else {
+                    let mut l = vec![];
+                    for i in 0..4 {
+                        let x = self.lane(a, i, 32);
+                        let y = self.lane(b, i, 32);
+                        let op = if i % 2 == 0 { FpOp::XSub } else { FpOp::XAdd };
+                        let r = self.fpop(op, FTy::S, x, y, z);
+                        l.push(self.and(r, 0xffff_ffff));
+                    }
+                    let r = self.pack(&l, 32);
+                    self.xset(d, r);
+                }
+            }
             M::Pshufb => {
                 // SSSE3: for each byte i of the control (operand 1), bit 7 set gives 0, else the
                 // destination byte selected by its low four bits.
