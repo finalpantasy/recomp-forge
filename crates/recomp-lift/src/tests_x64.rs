@@ -298,6 +298,27 @@ fn x87_fprem_fnstsw() {
 }
 
 #[test]
+fn x87_fninit_resets_stack_top_and_status() {
+    // fninit ; fnstsw ax
+    let code = [0xdb, 0xe3, 0xdf, 0xe0];
+    let (s, _) = exec(&code, &[(X87_ST0, f64b(3.0)), (X87_ST0 + 3, f64b(4.0)), (X87_TOP, 5), (X87_SW, 0x4500)]);
+    assert_eq!(s.r[X87_TOP as usize], 0);
+    assert_eq!(s.r[X87_SW as usize], 0);
+    assert_eq!(s.r[X87_ST0 as usize], 0);
+    assert_eq!(s.r[X87_ST0 as usize + 3], 0);
+    assert_eq!(s.r[0] & 0xffff, 0, "fnstsw ax reads TOP 0 and no condition codes");
+}
+
+#[test]
+fn x87_fnclex_keeps_top_and_clears_status_bits() {
+    // fnclex ; fnstsw ax
+    let code = [0xdb, 0xe2, 0xdf, 0xe0];
+    let (s, _) = exec(&code, &[(X87_TOP, 5), (X87_SW, 0x80ff | 0x4100)]);
+    assert_eq!(s.r[X87_SW as usize], 0x4100);
+    assert_eq!(s.r[0] >> 11 & 7, 5);
+}
+
+#[test]
 fn x87_fnstsw_memory_form() {
     // fnstsw word ptr [rdi]
     let (_, m) = exec(&[0xdd, 0x3f], &[(7, 0x6000), (X87_TOP, 3), (X87_SW, 0x4100)]);
