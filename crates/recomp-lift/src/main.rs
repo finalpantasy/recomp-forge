@@ -184,6 +184,13 @@ fn main() -> Result<()> {
             };
             *count.entry(m).or_default() += 1;
         }
+        if std::env::var_os("LIFT_LIST_UNHANDLED").is_some() {
+            for &at in &stats.unhandled_at {
+                if let Some(i) = x64::decode_at(&img, at) {
+                    eprintln!("  unhandled {at:#x}: {i}");
+                }
+            }
+        }
         let mut v: Vec<_> = count.into_iter().collect();
         v.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
         eprintln!("top unhandled mnemonics:");

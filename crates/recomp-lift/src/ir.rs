@@ -21,7 +21,8 @@ pub const REG_NZCV: u8 = 32;
 pub const REG_V0: u8 = 33;
 pub const REG_FPCR: u8 = 97;
 pub const REG_FPSR: u8 = 98;
-pub const NUM_REGS: usize = 99;
+/// 99 for AArch64; x86-64 also uses 68..=100 (upper ymm halves and the direction flag).
+pub const NUM_REGS: usize = 101;
 
 /// IR register of the low (`hi == false`) or high half of `v<n>`.
 pub fn vreg(n: u32, hi: bool) -> u8 {

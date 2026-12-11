@@ -109,6 +109,41 @@ impl Xb {
             .then(|| (r as u32 - Register::ST0 as u32) as u8)
     }
 
+    /// Source operand `i` of an x87 arithmetic or compare instruction as an f64 bit pattern:
+    /// ST(i), a float in memory (m32 or m64) or a signed integer in memory (m16, m32, m64; the
+    /// `FI*` forms and FILD, told apart by the mnemonic).
+    fn x87_src(&mut self, ins: &Instruction, i: u32) -> Option<Val> {
+        use Mnemonic as M;
+        if ins.op_kind(i) != OpKind::Memory {
+            let k = Self::st_index(ins, i)?;
+            return Some(self.st(k));
+        }
+        let a = self.ea(ins)?;
+        let size = ins.memory_size().size();
+        let int = matches!(
+            ins.mnemonic(),
+            M::Fild | M::Fiadd | M::Fimul | M::Fisub | M::Fisubr | M::Fidiv | M::Fidivr | M::Ficom | M::Ficomp
+        );
+        let z = Val::C(0);
+        if int {
+            let bits = match size {
+                2 | 4 | 8 => size as u32 * 8,
+                _ => return None,
+            };
+            let v = self.load(a, size as u8);
+            let v = self.sext(v, bits);
+            return Some(self.fpop(FpOp::FromInt { bits: 64, signed: true }, FTy::D, v, z, z));
+        }
+        match size {
+            4 => {
+                let x = self.load(a, 4);
+                Some(self.fpop(FpOp::Cvt, FTy::D, x, z, z))
+            }
+            8 => Some(self.load(a, 8)),
+            _ => None,
+        }
+    }
+
     /// Lift one x87 instruction; `None` when the form is not supported.
     pub(super) fn x87(&mut self, ins: &Instruction) -> Option<()> {
         use Mnemonic as M;
@@ -202,6 +237,57 @@ impl Xb {
                     self.wr(r, z);
                 }
                 if matches!(mn, M::Fucomip | M::Fcomip) {
+                    self.x87_pop();
+                }
+            }
+            M::Fadd | M::Faddp | M::Fmul | M::Fmulp | M::Fsub | M::Fsubp | M::Fsubr | M::Fsubrp
+            | M::Fdiv | M::Fdivp | M::Fdivr | M::Fdivrp | M::Fiadd | M::Fimul | M::Fisub
+            | M::Fisubr | M::Fidiv | M::Fidivr => {
+                // dst = op(dst, src); the memory forms and the integer forms have ST0 as dst.
+                let n = ins.op_count();
+                let src = self.x87_src(ins, n.checked_sub(1)?)?;
+                let d = if n == 2 && !mem(1) { Self::st_index(ins, 0)? } else { 0 };
+                let dv = self.st(d);
+                let (op, rev) = match mn {
+                    M::Fadd | M::Faddp | M::Fiadd => (FpOp::XAdd, false),
+                    M::Fmul | M::Fmulp | M::Fimul => (FpOp::XMul, false),
+                    M::Fsub | M::Fsubp | M::Fisub => (FpOp::XSub, false),
+                    M::Fsubr | M::Fsubrp | M::Fisubr => (FpOp::XSub, true),
+                    M::Fdiv | M::Fdivp | M::Fidiv => (FpOp::XDiv, false),
+                    _ => (FpOp::XDiv, true),
+                };
+                let (a, b) = if rev { (src, dv) } else { (dv, src) };
+                let r = self.fpop(op, FTy::D, a, b, z);
+                self.wr(X87_ST0 + d, r);
+                if matches!(mn, M::Faddp | M::Fmulp | M::Fsubp | M::Fsubrp | M::Fdivp | M::Fdivrp) {
+                    self.x87_pop();
+                }
+            }
+            M::Fild => {
+                if !mem(0) {
+                    return None;
+                }
+                let v = self.x87_src(ins, 0)?;
+                self.x87_push(v);
+            }
+            M::Fcom | M::Fcomp | M::Fcompp | M::Ficom | M::Ficomp => {
+                let n = ins.op_count();
+                let src = if mn == M::Fcompp || n == 0 {
+                    self.st(1)
+                } else {
+                    self.x87_src(ins, n - 1)?
+                };
+                let a = self.st(0);
+                // FCOM sets C3, C2, C0 from the compare (unordered 111, less 001, equal 100) and clears C1.
+                let f = self.fpop(FpOp::XComi, FTy::D, a, src, z);
+                let c0 = self.and(f, 1);
+                let c2 = self.bit(f, 1);
+                let c3 = self.bit(f, 2);
+                self.x87_cc(c0, z, c2, c3);
+                if matches!(mn, M::Fcomp | M::Ficomp | M::Fcompp) {
+                    self.x87_pop();
+                }
+                if mn == M::Fcompp {
                     self.x87_pop();
                 }
             }

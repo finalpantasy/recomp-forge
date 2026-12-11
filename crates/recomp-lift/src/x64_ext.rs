@@ -500,7 +500,8 @@ impl Xb {
                 let si = self.rd(RSI);
                 let v = self.load(si, 1);
                 self.write(O::R(RAX, 8, false), v);
-                let si = self.add(si, Val::C(1));
+                let step = self.str_step(1);
+                let si = self.add(si, step);
                 self.wr(RSI, si);
             }
             M::Xlatb => {
@@ -535,14 +536,16 @@ impl Xb {
                 } else {
                     let si = self.rd(RSI);
                     let v = self.load(si, 1);
-                    let si2 = self.add(si, Val::C(1));
+                    let step = self.str_step(1);
+                    let si2 = self.add(si, step);
                     self.wr(RSI, si2);
                     v
                 };
                 let r = self.sub(a, b);
                 let r = self.and(r, 0xff);
                 self.arith_flags(true, a, b, r, None, 8, false);
-                let di2 = self.add(di, Val::C(1));
+                let step = self.str_step(1);
+                let di2 = self.add(di, step);
                 self.wr(RDI, di2);
                 if rep {
                     let c = self.rd(RCX);
