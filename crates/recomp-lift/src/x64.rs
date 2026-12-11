@@ -18,7 +18,7 @@
 //!
 //! Division raises #DE (divisor 0 or quotient overflow) through a branch to a block that calls
 //! `rf_unhandled` and returns. A 64-bit `div`/`idiv` divides the full 128-bit rdx:rax. String moves/stores (`[rep] movs/stos` b/w/d/q) are loops;
-//! the direction flag is assumed clear, as the Win64 ABI guarantees at function boundaries.
+//! the direction flag [`DF`] is modelled (`std`, `cld`; string ops step up or down by it).
 //!
 //! SSE/SSE2 (module `sse`): xmm registers as two 64-bit halves, floating point through
 //! [`FpOp`]`::X*` (x86 NaN and conversion rules, MXCSR = 0x1F80). Atomics (`lock` prefix,
@@ -43,6 +43,8 @@ mod sse;
 mod ext;
 #[path = "x64_x87.rs"]
 mod x87;
+#[path = "x64_avx.rs"]
+mod avx;
 
 pub const RAX: u8 = 0;
 pub const RCX: u8 = 1;
@@ -58,7 +60,11 @@ pub const ZF: u8 = 20;
 pub const SF: u8 = 21;
 pub const OF: u8 = 22;
 /// (IR register, rflags bit) of every modelled flag.
-pub const FLAG_REGS: [(u8, u32); 6] = [(CF, 0), (PF, 2), (AF, 4), (ZF, 6), (SF, 7), (OF, 11)];
+pub const FLAG_REGS: [(u8, u32); 7] = [(CF, 0), (PF, 2), (AF, 4), (ZF, 6), (SF, 7), (OF, 11), (DF, 10)];
+/// Upper 128 bits of ymm<n>: bits 191..128 in `YMMH0 + 2n`, bits 255..192 in `YMMH0 + 2n + 1` (`GuestRegsX64.ymmh[n]`).
+pub const YMMH0: u8 = 68;
+/// Direction flag (rflags bit 10, also in [`FLAG_REGS`]): string ops step down while it is set. Outside the `CF..=OF` run.
+pub const DF: u8 = 100;
 /// xmm<n> is two IR registers: bits 63..0 in `XMM0 + 2n`, bits 127..64 in `XMM0 + 2n + 1`
 /// (mapped to `GuestRegsX64.xmm[n]`).
 pub const XMM0: u8 = 23;
@@ -84,6 +90,19 @@ pub const SYSCALL_WORD: u32 = 0x050F_050F;
 /// `Op::Unhandled` words for `rdtsc` (C: `rf_rdtsc(r)`) and `xgetbv` (`rf_xgetbv(r)`).
 pub const RDTSC_WORD: u32 = 0x310F_310F;
 pub const XGETBV_WORD: u32 = 0xD00F_D00F;
+/// Low 16 bits of the `Op::Unhandled` word of a lifted `rdrand`/`rdseed` (`D7 D7` is two xlatb, never unhandled). Bits 16..17: operand
+/// size (0: 16, 1: 32, 2: 64 bits), bit 18: seed, bits 24..27: destination GPR. C: `rf_rdrand(r, reg, bits, seed)`.
+pub const RAND_WORD: u32 = 0xD7D7;
+
+/// Upper ymm halves of ymm<lo..=hi> as a register set.
+fn ymmh_regs(r: std::ops::RangeInclusive<u32>) -> crate::passes::RegSet {
+    regs(r.flat_map(|n| [yhreg(n, false), yhreg(n, true)]))
+}
+
+/// IR register of the low or high 64 bits of the upper half of ymm<n> (`hi`: bits 255..192).
+pub fn yhreg(n: u32, hi: bool) -> u8 {
+    YMMH0 + 2 * n as u8 + hi as u8
+}
 
 /// IR register of the low (`hi == false`) or high half of xmm<n>.
 pub fn xreg(n: u32, hi: bool) -> u8 {
@@ -104,15 +123,17 @@ pub fn win64_abi(flags_live_out: bool) -> AbiConfig {
     let flags = regs(CF..=OF);
     let xmm =
         |r: std::ops::RangeInclusive<u32>| regs(r.flat_map(|n| [xreg(n, false), xreg(n, true)]));
+    let ymmh = ymmh_regs;
     // Calls may read any xmm (custom conventions) and clobber the volatile xmm0-5. At a return
     // only xmm0 (the result) and the callee-saved xmm6-15 are live.
     AbiConfig {
-        call_uses: gprs | xmm(0..=15) | regs([MXCSR]),
+        call_uses: gprs | xmm(0..=15) | ymmh(0..=15) | regs([MXCSR, DF]),
         call_defs: flags | xmm(0..=5),
         ret_uses: gprs
             | xmm(0..=0)
             | xmm(6..=15)
-            | regs([MXCSR])
+            | ymmh(0..=0)
+            | regs([MXCSR, DF])
             | if flags_live_out { flags } else { 0 },
         red_zone: 0,
     }
@@ -136,23 +157,25 @@ pub fn sysv_abi(flags_live_out: bool, strict_clobbers: bool) -> AbiConfig {
     let flags = regs(CF..=OF);
     let xmm =
         |r: std::ops::RangeInclusive<u32>| regs(r.flat_map(|n| [xreg(n, false), xreg(n, true)]));
+    let ymmh = ymmh_regs;
     let st = regs(X87_ST0..X87_ST0 + 8);
     // rdi=7 rsi=6 rdx=2 rcx=1 r8 r9 rax=0 (al) r10 rsp=4
     let args = g(&[7, 6, 2, 1, 8, 9, 0, 10, 4]);
     // rbx=3 rbp=5 r12..r15 rsp=4 rip
     let saved = g(&[3, 5, 12, 13, 14, 15, 4, RIP]);
     let clobbered = if strict_clobbers {
-        g(&[0, 1, 2, 6, 7, 8, 9, 10, 11]) | xmm(0..=15) | st
+        g(&[0, 1, 2, 6, 7, 8, 9, 10, 11]) | xmm(0..=15) | ymmh(0..=15) | st
     } else {
         0
     };
     AbiConfig {
-        call_uses: args | xmm(0..=7) | regs([MXCSR]) | st | saved,
+        call_uses: args | xmm(0..=7) | ymmh(0..=7) | regs([MXCSR, DF]) | st | saved,
         call_defs: flags | clobbered,
         ret_uses: g(&[0, 2])
             | saved
             | xmm(0..=1)
-            | regs([X87_ST0, MXCSR])
+            | ymmh(0..=1)
+            | regs([X87_ST0, MXCSR, DF])
             | if flags_live_out { flags } else { 0 },
         red_zone: 128,
     }
@@ -365,6 +388,11 @@ impl Xb {
         let dst = self.t();
         self.push(Op::Cmp { dst, op, w, a, b });
         Val::T(dst)
+    }
+    /// Pointer step of a string op of `sz` bytes: +sz, or -sz while the direction flag is set.
+    fn str_step(&mut self, sz: u8) -> Val {
+        let df = self.rd(DF);
+        self.sel(df, Val::C((sz as u64).wrapping_neg()), Val::C(sz as u64))
     }
     fn sel(&mut self, c: Val, a: Val, b: Val) -> Val {
         let dst = self.t();
@@ -722,6 +750,9 @@ impl Xb {
         let n = ins.op_count();
         let next = ins.next_ip();
         let mn = ins.mnemonic();
+        if let Some(r) = self.lift_avx(ins) {
+            return r.map(|()| Flow::Next);
+        }
         if let Some(r) = self.lift_sse(ins) {
             return r.map(|()| Flow::Next);
         }
@@ -756,13 +787,32 @@ impl Xb {
                 self.write(d, r);
             }
             M::Fld | M::Fld1 | M::Fldz | M::Fst | M::Fstp | M::Fxch | M::Fnstsw | M::Fstsw
-            | M::Fprem | M::Fucomip | M::Fcomip | M::Fucomi | M::Fcomi | M::Fistp | M::Fisttp => {
+            | M::Fprem | M::Fucomip | M::Fcomip | M::Fucomi | M::Fcomi | M::Fistp | M::Fisttp
+            | M::Fadd | M::Faddp | M::Fmul | M::Fmulp | M::Fsub | M::Fsubp | M::Fsubr | M::Fsubrp
+            | M::Fdiv | M::Fdivp | M::Fdivr | M::Fdivrp | M::Fiadd | M::Fimul | M::Fisub | M::Fisubr
+            | M::Fidiv | M::Fidivr | M::Fild | M::Fcom | M::Fcomp | M::Fcompp | M::Ficom | M::Ficomp => {
                 self.x87(ins)?;
             }
             M::Syscall => {
                 self.push(Op::Unhandled {
                     addr: ins.ip(),
                     word: SYSCALL_WORD,
+                });
+            }
+            M::Rdrand | M::Rdseed => {
+                let (g, bits, high) = gpr(ins.op0_register())?;
+                if high {
+                    return None;
+                }
+                let size = match bits {
+                    16 => 0u32,
+                    32 => 1,
+                    64 => 2,
+                    _ => return None,
+                };
+                self.push(Op::Unhandled {
+                    addr: ins.ip(),
+                    word: RAND_WORD | (size | ((mn == M::Rdseed) as u32) << 2) << 16 | (g as u32) << 24,
                 });
             }
             M::Rdtsc | M::Xgetbv => {
@@ -800,7 +850,8 @@ impl Xb {
                 let r = self.and(r, mask(bits));
                 self.write(d, r);
             }
-            M::Cld => {}
+            M::Cld => self.wr(DF, Val::C(0)),
+            M::Std => self.wr(DF, Val::C(1)),
             M::Sahf => {
                 let a = self.rd(RAX);
                 let ah = self.shr(a, 8);
@@ -1541,7 +1592,8 @@ impl Xb {
                 let v = if mov {
                     let si = self.rd(RSI);
                     let v = self.load(si, sz);
-                    let si2 = self.add(si, Val::C(sz as u64));
+                    let step = self.str_step(sz);
+                    let si2 = self.add(si, step);
                     self.wr(RSI, si2);
                     v
                 } else {
@@ -1549,7 +1601,8 @@ impl Xb {
                     self.and(a, mask(sz as u32 * 8))
                 };
                 self.store(di, v, sz);
-                let di2 = self.add(di, Val::C(sz as u64));
+                let step = self.str_step(sz);
+                let di2 = self.add(di, step);
                 self.wr(RDI, di2);
                 if rep {
                     let c = self.rd(RCX);
@@ -1835,6 +1888,17 @@ pub fn render_operands(ins: &Instruction) -> Option<String> {
         ins.mnemonic(),
         Mnemonic::Xlatb | Mnemonic::Fld | Mnemonic::Fst | Mnemonic::Fstp | Mnemonic::Fistp | Mnemonic::Fisttp
     ) {
+        return None;
+    }
+    if ins.op_count() > 0
+        && ins.op_kind(ins.op_count() - 1) == OpKind::Memory
+        && matches!(
+            ins.mnemonic(),
+            Mnemonic::Fadd | Mnemonic::Fmul | Mnemonic::Fsub | Mnemonic::Fsubr | Mnemonic::Fdiv | Mnemonic::Fdivr
+                | Mnemonic::Fiadd | Mnemonic::Fimul | Mnemonic::Fisub | Mnemonic::Fisubr | Mnemonic::Fidiv | Mnemonic::Fidivr
+                | Mnemonic::Fild | Mnemonic::Fcom | Mnemonic::Fcomp | Mnemonic::Ficom | Mnemonic::Ficomp
+        )
+    {
         return None;
     }
     if matches!(ins.code(), Code::Nopw | Code::Nopd | Code::Nopq) {
