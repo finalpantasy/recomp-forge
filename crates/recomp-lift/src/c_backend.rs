@@ -535,13 +535,19 @@ fn regs_ty(x64: bool) -> &'static str {
 
 /// x86-64 register file access: `gpr[n]`, `rip`, and the flag registers as rflags bits.
 fn x64_op_line(op: &Op) -> Option<String> {
-    use crate::x64::{flag_bit, MXCSR, RIP, X87_SW, X87_ST0, X87_TOP, XMM0};
+    use crate::x64::{flag_bit, MXCSR, RIP, X87_SW, X87_ST0, X87_TOP, XMM0, YMMH0};
     Some(match *op {
         Op::ReadReg { dst, reg } if (XMM0..XMM0 + 32).contains(&reg) => {
             format!("uint64_t t{dst} = rf_xget(r, {});", reg - XMM0)
         }
         Op::WriteReg { reg, v } if (XMM0..XMM0 + 32).contains(&reg) => {
             format!("rf_xset(r, {}, {});", reg - XMM0, val(v))
+        }
+        Op::ReadReg { dst, reg } if (YMMH0..YMMH0 + 32).contains(&reg) => {
+            format!("uint64_t t{dst} = rf_yget(r, {});", reg - YMMH0)
+        }
+        Op::WriteReg { reg, v } if (YMMH0..YMMH0 + 32).contains(&reg) => {
+            format!("rf_yset(r, {}, {});", reg - YMMH0, val(v))
         }
         Op::ReadReg {
             dst,
@@ -585,6 +591,14 @@ fn x64_op_line(op: &Op) -> Option<String> {
         Op::Unhandled { addr, word } if word == crate::x64::XGETBV_WORD => {
             format!("r->rip = 0x{addr:x}ull; rf_xgetbv(r);")
         }
+        Op::Unhandled { addr, word } if word & 0xffff == crate::x64::RAND_WORD => {
+            let bits = 16 << (word >> 16 & 3);
+            format!(
+                "r->rip = 0x{addr:x}ull; rf_rdrand(r, {}, {bits}, {});",
+                word >> 24,
+                word >> 18 & 1
+            )
+        }
         Op::Unhandled { addr, word } if word == crate::x64::SYSCALL_WORD => {
             format!("r->rip = 0x{addr:x}ull; rf_syscall(r);")
         }
@@ -597,12 +611,12 @@ fn x64_op_line(op: &Op) -> Option<String> {
 
 /// `recomp_rt.h` for x86-64 output: the shared helpers plus `GuestRegsX64` (the oracle's
 /// layout: rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8..r15, rip, rflags, xmm0-15 as 16 bytes each,
-/// mxcsr, x87[8] (ST0..ST7 as f64 bits, logical order), x87_top, x87_sw; later fields are appended and do not move these).
+/// mxcsr, x87[8] (ST0..ST7 as f64 bits, logical order), x87_top, x87_sw, ymmh[16][16] (bits 255..128 of ymm0-15); later fields are appended and do not move these).
 pub fn runtime_header_x64() -> String {
     let h = RUNTIME_HEADER
         .replace(
             "typedef GuestRegsA64 GuestRegs;",
-            "typedef struct { uint64_t gpr[16]; uint64_t rip; uint64_t rflags; uint8_t xmm[16][16]; uint64_t mxcsr; uint64_t x87[8]; uint64_t x87_top; uint64_t x87_sw; } GuestRegsX64;\ntypedef GuestRegsX64 GuestRegs;\n/* xmm<n> is IR registers 2n (bits 63..0) and 2n+1 (bits 127..64). */\nstatic inline uint64_t rf_xget(const GuestRegsX64 *r, int i) { uint64_t x; __builtin_memcpy(&x, &r->xmm[i >> 1][(i & 1) * 8], 8); return x; }\nstatic inline void rf_xset(GuestRegsX64 *r, int i, uint64_t x) { __builtin_memcpy(&r->xmm[i >> 1][(i & 1) * 8], &x, 8); }",
+            "typedef struct { uint64_t gpr[16]; uint64_t rip; uint64_t rflags; uint8_t xmm[16][16]; uint64_t mxcsr; uint64_t x87[8]; uint64_t x87_top; uint64_t x87_sw; uint8_t ymmh[16][16]; } GuestRegsX64;\ntypedef GuestRegsX64 GuestRegs;\n/* xmm<n> is IR registers 2n (bits 63..0) and 2n+1 (bits 127..64). */\nstatic inline uint64_t rf_xget(const GuestRegsX64 *r, int i) { uint64_t x; __builtin_memcpy(&x, &r->xmm[i >> 1][(i & 1) * 8], 8); return x; }\nstatic inline void rf_xset(GuestRegsX64 *r, int i, uint64_t x) { __builtin_memcpy(&r->xmm[i >> 1][(i & 1) * 8], &x, 8); }\n/* Bits 255..128 of ymm<n>: IR registers 2n (bits 191..128) and 2n+1 (bits 255..192) of the upper halves. */\nstatic inline uint64_t rf_yget(const GuestRegsX64 *r, int i) { uint64_t x; __builtin_memcpy(&x, &r->ymmh[i >> 1][(i & 1) * 8], 8); return x; }\nstatic inline void rf_yset(GuestRegsX64 *r, int i, uint64_t x) { __builtin_memcpy(&r->ymmh[i >> 1][(i & 1) * 8], &x, 8); }",
         )
         .replace("void rf_dispatch(GuestRegsA64 *r", "void rf_dispatch(GuestRegsX64 *r")
         .replace("void rf_unhandled(GuestRegsA64 *r", "void rf_unhandled(GuestRegsX64 *r")
@@ -634,6 +648,29 @@ typedef void (*RfFn)(GuestRegsX64 *r, GuestMem *m);
 /* Generated (dispatch.c): the lifted function at a guest entry address, or NULL. */
 RF_EXPORT RfFn rf_lookup(uint64_t addr);
 
+/* RDRAND / RDSEED: writes GPR `reg` (`bits` wide, merged like the instruction) and sets CF = success, clears OF SF ZF AF PF.
+   The default uses the host instruction on x86-64 and reports failure (CF = 0, result 0) elsewhere; a runtime that wants its own
+   source defines RF_EXTERNAL_RDRAND and provides rf_rdrand. */
+#ifdef RF_EXTERNAL_RDRAND
+void rf_rdrand(GuestRegsX64 *r, int reg, int bits, int seed);
+#else
+#if defined(__x86_64__)
+__attribute__((target(\"rdrnd,rdseed\"))) static inline int rf_rand_hw(uint64_t *o, int seed) {
+    unsigned long long v = 0; int ok = 0;
+    for (int i = 0; i < 10 && !ok; i++) ok = seed ? __builtin_ia32_rdseed64_step(&v) : __builtin_ia32_rdrand64_step(&v);
+    *o = ok ? v : 0; return ok;
+}
+#else
+static inline int rf_rand_hw(uint64_t *o, int seed) { (void)seed; *o = 0; return 0; }
+#endif
+static inline void rf_rdrand(GuestRegsX64 *r, int reg, int bits, int seed) {
+    uint64_t v; int ok = rf_rand_hw(&v, seed);
+    if (bits == 16) r->gpr[reg] = (r->gpr[reg] & ~0xffffull) | (v & 0xffffull);
+    else if (bits == 32) r->gpr[reg] = v & 0xffffffffull;
+    else r->gpr[reg] = v;
+    r->rflags = (r->rflags & ~0x8d5ull) | (uint64_t)ok;
+}
+#endif
 static inline uint8_t *rf_host";
 
 /// Which lifted functions get exported symbols (the rest are hidden).

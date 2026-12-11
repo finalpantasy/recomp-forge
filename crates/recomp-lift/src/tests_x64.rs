@@ -808,3 +808,375 @@ fn psubus_andn_rorx_match_expected() {
     let (s, _) = exec(&[0xc4, 0xe3, 0xfb, 0xf0, 0xc3, 8], &[(3, 0x1122_3344_5566_7788)]);
     assert_eq!(s.r[0], 0x8811_2233_4455_6677);
 }
+
+// ---- AVX moves, x87 arithmetic, the direction flag and rdrand (x64_avx.rs, x64_x87.rs, x64.rs).
+// The host-checked cases run the same machine-code bytes on the CPU through `.byte` and compare.
+
+const SRC: u64 = 0x6000;
+const DST: u64 = 0x7000;
+
+fn pat(seed: u64) -> [u8; 32] {
+    let mut b = [0u8; 32];
+    for (i, c) in b.iter_mut().enumerate() {
+        *c = (seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(i as u32) >> 3) as u8 ^ (i as u8 * 37);
+    }
+    b
+}
+
+fn qw(b: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes(b[8 * i..8 * i + 8].try_into().unwrap())
+}
+
+/// ymm<n> of a lifted state as 32 bytes.
+fn ymm_bytes(s: &State, n: u32) -> [u8; 32] {
+    let mut b = [0u8; 32];
+    for (k, r) in [xreg(n, false), xreg(n, true), yhreg(n, false), yhreg(n, true)].into_iter().enumerate() {
+        b[8 * k..8 * k + 8].copy_from_slice(&s.r[r as usize].to_le_bytes());
+    }
+    b
+}
+
+fn ymm_init(n: u32, b: &[u8; 32]) -> Vec<(u8, u64)> {
+    [xreg(n, false), xreg(n, true), yhreg(n, false), yhreg(n, true)]
+        .into_iter()
+        .enumerate()
+        .map(|(k, r)| (r, qw(b, k)))
+        .collect()
+}
+
+#[cfg(target_arch = "x86_64")]
+#[repr(align(32))]
+struct A32([u8; 64]);
+
+/// Lift `code` and compare ymm1, ymm2 and the 32 bytes at DST with the host running the same
+/// bytes. `host` runs the instruction (rsi = source buffer, rdi = destination buffer, ymm1 and
+/// ymm2 preloaded) and stores ymm1 and ymm2 to the output buffer.
+#[cfg(target_arch = "x86_64")]
+fn avx_check(code: &[u8], host: impl Fn(*const u8, *mut u8, *const u8, *mut u8)) {
+    if !std::is_x86_feature_detected!("avx") {
+        eprintln!("host has no AVX: skipped");
+        return;
+    }
+    let (y1, y2) = (pat(1), pat(2));
+    let mem0 = Mem::new(7);
+    let mut src = A32([0; 64]);
+    let mut dst = A32([0; 64]);
+    for i in 0..32 {
+        src.0[i] = mem0.byte(SRC + i as u64);
+        dst.0[i] = mem0.byte(DST + i as u64);
+    }
+    let mut init = A32([0; 64]);
+    init.0[..32].copy_from_slice(&y1);
+    init.0[32..].copy_from_slice(&y2);
+    let mut out = A32([0; 64]);
+    host(src.0.as_ptr(), dst.0.as_mut_ptr(), init.0.as_ptr(), out.0.as_mut_ptr());
+
+    let mut regs = vec![(6u8, SRC), (7, DST)];
+    regs.extend(ymm_init(1, &y1));
+    regs.extend(ymm_init(2, &y2));
+    let (s, m) = exec(code, &regs);
+    assert_eq!(ymm_bytes(&s, 1), out.0[..32], "ymm1 after {code:02x?}");
+    assert_eq!(ymm_bytes(&s, 2), out.0[32..], "ymm2 after {code:02x?}");
+    for i in 0..32 {
+        assert_eq!(m.byte(DST + i), dst.0[i as usize], "dst byte {i} after {code:02x?}");
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+macro_rules! avx_case {
+    ($($b:literal),+) => {{
+        let code = [$($b as u8),+];
+        avx_check(&code, |src, dst, init, out| unsafe {
+            std::arch::asm!(
+                "vmovdqu ymm1, [{init}]",
+                "vmovdqu ymm2, [{init} + 32]",
+                $(concat!(".byte ", stringify!($b)),)+
+                "vmovdqu [{out}], ymm1",
+                "vmovdqu [{out} + 32], ymm2",
+                init = in(reg) init,
+                out = in(reg) out,
+                in("rsi") src,
+                in("rdi") dst,
+                out("xmm1") _,
+                out("xmm2") _,
+            );
+        });
+    }};
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn avx_moves_match_the_host_cpu() {
+    avx_case!(0xc5, 0xfd, 0x6f, 0x0e); // vmovdqa ymm1, [rsi]
+    avx_case!(0xc5, 0xfe, 0x6f, 0x0e); // vmovdqu ymm1, [rsi]
+    avx_case!(0xc4, 0xe2, 0x7d, 0x2a, 0x0e); // vmovntdqa ymm1, [rsi]
+    avx_case!(0xc5, 0xf9, 0x6f, 0x0e); // vmovdqa xmm1, [rsi]: zeroes ymm1 bits 255..128
+    avx_case!(0xc5, 0xfa, 0x6f, 0x0e); // vmovdqu xmm1, [rsi]
+    avx_case!(0xc4, 0xe2, 0x79, 0x2a, 0x0e); // vmovntdqa xmm1, [rsi]
+    avx_case!(0xc5, 0xfd, 0xe7, 0x0f); // vmovntdq [rdi], ymm1
+    avx_case!(0xc5, 0xf9, 0xe7, 0x0f); // vmovntdq [rdi], xmm1
+    avx_case!(0xc5, 0xfd, 0x7f, 0x0f); // vmovdqa [rdi], ymm1
+    avx_case!(0xc5, 0xfe, 0x7f, 0x0f); // vmovdqu [rdi], ymm1
+    avx_case!(0xc5, 0xfa, 0x7f, 0x0f); // vmovdqu [rdi], xmm1
+    avx_case!(0xc5, 0xfd, 0x6f, 0xd1); // vmovdqa ymm2, ymm1
+    avx_case!(0xc5, 0xf9, 0x6f, 0xd1); // vmovdqa xmm2, xmm1: zeroes ymm2 bits 255..128
+    avx_case!(0xc5, 0xfc, 0x28, 0x0e); // vmovaps ymm1, [rsi]
+    avx_case!(0xc5, 0xfd, 0x11, 0x0f); // vmovupd [rdi], ymm1
+    avx_case!(0xc5, 0xff, 0xf0, 0x0e); // vlddqu ymm1, [rsi]
+    avx_case!(0xc5, 0xf8, 0x77); // vzeroupper
+    avx_case!(0xc5, 0xfc, 0x77); // vzeroall
+}
+
+#[test]
+fn avx_upper_halves_are_not_touched_by_sse_and_zeroed_by_vzeroupper() {
+    let y1 = pat(5);
+    // movdqa xmm1, xmm2: the legacy SSE write keeps ymm1 bits 255..128
+    let mut regs = ymm_init(1, &y1);
+    regs.extend(xmm(2, 0x1111, 0x2222));
+    let (s, _) = exec(&[0x66, 0x0f, 0x6f, 0xca], &regs);
+    assert_eq!(x(&s, 1), (0x1111, 0x2222));
+    assert_eq!((s.r[yhreg(1, false) as usize], s.r[yhreg(1, true) as usize]), (qw(&y1, 2), qw(&y1, 3)));
+    // vzeroupper: every upper half is zero, the low halves stay
+    let mut regs = ymm_init(1, &y1);
+    regs.extend(ymm_init(15, &pat(9)));
+    let (s, _) = exec(&[0xc5, 0xf8, 0x77], &regs);
+    for n in 0..16 {
+        assert_eq!((s.r[yhreg(n, false) as usize], s.r[yhreg(n, true) as usize]), (0, 0), "ymm{n}");
+    }
+    assert_eq!(x(&s, 1), (qw(&y1, 0), qw(&y1, 1)));
+    // The optimizer must keep the upper halves of ymm0 and ymm1 live at a return (sysv result registers)
+    // and may drop ymm5's.
+    let a = sysv_abi(false, false);
+    let bit = |r: u8| a.ret_uses >> r & 1 == 1;
+    assert!(bit(yhreg(0, false)) && bit(yhreg(1, true)) && !bit(yhreg(5, false)));
+    assert!(a.call_uses >> yhreg(7, true) & 1 == 1);
+}
+
+// ---- x87 arithmetic
+
+/// Run `code` on the host's x87 stack (4 values loaded so ST0 = v[0]) and on the lifted stack; compare
+/// ST0..ST2 (and the C0/C2/C3 codes when `cc`). `[rsi]` holds `mem`.
+#[cfg(target_arch = "x86_64")]
+fn x87_check(code: &[u8], v: [f64; 4], mem: u64, cc: bool, host: impl Fn(*const f64, *const u64, *mut f64, *mut u16)) {
+    let mut out = [0f64; 3];
+    let mut sw = 0u16;
+    host(v.as_ptr(), &mem, out.as_mut_ptr(), &mut sw);
+    let mut m = Mem::new(3);
+    m.write(0x4000, mem, 8);
+    let mut init = stack(&v);
+    init.push((6, 0x4000));
+    let f = lift_bytes(code);
+    let mut st = State { r: [0; NUM_REGS] };
+    for &(r, x) in &init {
+        st.r[r as usize] = x;
+    }
+    let s = run(&f, st, m, 1000).unwrap().state;
+    // fcompp leaves two entries: the host's third pop would underflow
+    let valid = if code == [0xde, 0xd9] { 2 } else { 3 };
+    for i in 0..valid {
+        let got = f64::from_bits(s.r[X87_ST0 as usize + i]);
+        assert!(
+            got.to_bits() == out[i].to_bits() || (got.is_nan() && out[i].is_nan()),
+            "ST{i}: lifted {got} host {} for {code:02x?} on {v:?} mem {mem:#x}",
+            out[i]
+        );
+    }
+    if cc {
+        assert_eq!(s.r[X87_SW as usize] & 0x4500, sw as u64 & 0x4500, "status word for {code:02x?} on {v:?}");
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+macro_rules! x87_case {
+    ($vals:expr, $mem:expr, $cc:expr; $($b:literal),+) => {{
+        let code = [$($b as u8),+];
+        x87_check(&code, $vals, $mem, $cc, |v, m, out, sw| unsafe {
+            let mut cw = 0u16;
+            let mine = 0x027fu16;
+            std::arch::asm!(
+                "fnstcw word ptr [{cw}]",
+                "fninit",
+                "fldcw word ptr [{mine}]",
+                "fld qword ptr [{v} + 24]",
+                "fld qword ptr [{v} + 16]",
+                "fld qword ptr [{v} + 8]",
+                "fld qword ptr [{v}]",
+                $(concat!(".byte ", stringify!($b)),)+
+                "fnstsw word ptr [{sw}]",
+                "fstp qword ptr [{out}]",
+                "fstp qword ptr [{out} + 8]",
+                "fstp qword ptr [{out} + 16]",
+                "fninit",
+                "fldcw word ptr [{cw}]",
+                cw = in(reg) &mut cw,
+                mine = in(reg) &mine,
+                v = in(reg) v,
+                out = in(reg) out,
+                sw = in(reg) sw,
+                in("rsi") m,
+                out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
+                out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
+            );
+        });
+    }};
+}
+
+#[cfg(target_arch = "x86_64")]
+/// One x87 case per second byte: `x87_each!(vals, mem, cc; first byte; second bytes...)`.
+#[cfg(target_arch = "x86_64")]
+macro_rules! x87_each {
+    ($v:expr, $m:expr, $cc:expr; $hi:literal; $($lo:literal),+) => {
+        $( x87_case!($v, $m, $cc; $hi, $lo); )+
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn x87_arithmetic_matches_the_host_cpu() {
+    let f32m = |x: f32| x.to_bits() as u64;
+    let f64m = |x: f64| x.to_bits();
+    for (a, b) in [(7.5, -2.25), (1.0, 3.0), (-0.0, 0.0), (1e300, 1e300)] {
+        let v = [a, b, 100.0, 0.125];
+        // m32 / m64 forms: fadd fmul fsub fsubr fdiv fdivr
+        x87_each!(v, f32m(-1.375), false; 0xd8; 0x06, 0x0e, 0x26, 0x2e, 0x36, 0x3e);
+        x87_each!(v, f64m(3.25e-3), false; 0xdc; 0x06, 0x0e, 0x26, 0x2e, 0x36, 0x3e);
+        x87_case!(v, f32m(b as f32), true; 0xd8, 0x16); // fcom dword [rsi]
+        x87_case!(v, f32m(a as f32), true; 0xd8, 0x1e); // fcomp dword [rsi]
+        x87_case!(v, f64m(b), true; 0xdc, 0x16); // fcom qword [rsi]
+        x87_case!(v, f64m(a), true; 0xdc, 0x1e); // fcomp qword [rsi]
+        x87_case!(v, f64m(f64::NAN), true; 0xdc, 0x1e);
+        x87_case!(v, 0, true; 0xd8, 0xd1); // fcom st(1)
+        x87_case!(v, 0, true; 0xd8, 0xd9); // fcomp st(1)
+        x87_case!(v, 0, true; 0xde, 0xd9); // fcompp
+        x87_case!(v, 0, true; 0xd8, 0xd2); // fcom st(2)
+        // register forms in both directions, with and without a pop
+        x87_each!(v, 0, false; 0xd8; 0xc1, 0xc9, 0xe1, 0xe9, 0xf1, 0xf9, 0xc2, 0xf2, 0xe0);
+        x87_each!(v, 0, false; 0xdc; 0xc1, 0xc9, 0xe1, 0xe9, 0xf1, 0xf9, 0xc2, 0xf2, 0xe0);
+        x87_each!(v, 0, false; 0xde; 0xc1, 0xc9, 0xe1, 0xe9, 0xf1, 0xf9, 0xc2, 0xf2, 0xe0);
+    }
+    // integer memory forms: fiadd fimul fisub fisubr fidiv fidivr with m16 (de) and m32 (da), fild, ficom(p)
+    let v = [7.5, -2.25, 100.0, 0.125];
+    for m in [5u64, 0xfff9, 0xffff_fff9, 0x1_0000_0003] {
+        x87_each!(v, m, false; 0xde; 0x06, 0x0e, 0x26, 0x2e, 0x36, 0x3e);
+        x87_each!(v, m, false; 0xda; 0x06, 0x0e, 0x26, 0x2e, 0x36, 0x3e);
+        x87_case!(v, m, false; 0xdf, 0x06); // fild word [rsi]
+        x87_case!(v, m, false; 0xdb, 0x06); // fild dword [rsi]
+        x87_case!(v, m | (1 << 63), false; 0xdf, 0x2e); // fild qword [rsi]
+        x87_case!(v, m, false; 0xdf, 0x2e);
+        x87_case!(v, m, true; 0xde, 0x16); // ficom word [rsi]
+        x87_case!(v, m, true; 0xda, 0x1e); // ficomp dword [rsi]
+    }
+}
+
+// ---- direction flag
+
+/// Run `code` (std ; <string op> ; cld) on the host and lifted with the same memory contents and
+/// compare rsi, rdi, rcx, rax, the 32 bytes around the destination and, when `flags`, the status flags.
+#[cfg(target_arch = "x86_64")]
+fn df_check(name: &str, code: &[u8], rcx: u64, rax: u64, flags: bool, host: impl Fn(&mut [u64; 4]) -> u64, bufs: &mut ([u8; 32], [u8; 32])) {
+    let mem0 = Mem::new(7);
+    for i in 0..32 {
+        bufs.0[i] = mem0.byte(SRC + i as u64);
+        bufs.1[i] = mem0.byte(DST + i as u64);
+    }
+    let (sb, db) = (bufs.0.as_ptr() as u64, bufs.1.as_ptr() as u64);
+    let mut r = [sb + 20, db + 20, rcx, rax];
+    let hf = host(&mut r);
+    let (s, m) = exec(code, &[(6, SRC + 20), (7, DST + 20), (1, rcx), (0, rax)]);
+    assert_eq!(s.r[6] - SRC, r[0] - sb, "{name}: rsi");
+    assert_eq!(s.r[7] - DST, r[1] - db, "{name}: rdi");
+    assert_eq!(s.r[1], r[2], "{name}: rcx");
+    assert_eq!(s.r[0], r[3], "{name}: rax");
+    for i in 0..32 {
+        assert_eq!(m.byte(DST + i), bufs.1[i as usize], "{name}: dst byte {i} (rcx {rcx})");
+    }
+    assert_eq!(s.r[DF as usize], 0, "{name}: cld at the end");
+    if flags && rcx != 0 {
+        for (reg, bit) in FLAG_REGS {
+            if reg != DF {
+                assert_eq!(s.r[reg as usize], hf >> bit & 1, "{name}: flag bit {bit}");
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+macro_rules! df_case {
+    ($name:expr, $flags:expr; $($b:literal),+) => {{
+        let code = [$($b as u8),+];
+        for (rcx, rax) in [(5u64, 0x1122_3344_5566_7788u64), (1, 0x41), (0, 7), (20, 0)] {
+            let mut bufs = ([0u8; 32], [0u8; 32]);
+            let rax = if $name.contains("scas") { 0x1100 | Mem::new(7).byte(DST + 10) as u64 } else { rax };
+            df_check($name, &code, rcx, rax, $flags, |r| unsafe {
+                let f: u64;
+                let (mut s, mut d, mut c, mut a) = (r[0], r[1], r[2], r[3]);
+                std::arch::asm!(
+                    $(concat!(".byte ", stringify!($b)),)+
+                    "pushfq",
+                    "pop {f}",
+                    f = out(reg) f,
+                    inout("rsi") s,
+                    inout("rdi") d,
+                    inout("rcx") c,
+                    inout("rax") a,
+                );
+                *r = [s, d, c, a];
+                f
+            }, &mut bufs);
+        }
+    }};
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn string_ops_with_the_direction_flag_set_match_the_host_cpu() {
+    df_case!("rep movsb", false; 0xfd, 0xf3, 0xa4, 0xfc);
+    df_case!("rep movsq", false; 0xfd, 0xf3, 0x48, 0xa5, 0xfc);
+    df_case!("rep movsw", false; 0xfd, 0xf3, 0x66, 0xa5, 0xfc);
+    df_case!("movsd", false; 0xfd, 0xa5, 0xfc);
+    df_case!("rep stosd", false; 0xfd, 0xf3, 0xab, 0xfc);
+    df_case!("rep stosb", false; 0xfd, 0xf3, 0xaa, 0xfc);
+    df_case!("lodsb", false; 0xfd, 0xac, 0xfc);
+    df_case!("repne scasb", true; 0xfd, 0xf2, 0xae, 0xfc);
+    df_case!("repe cmpsb", true; 0xfd, 0xf3, 0xa6, 0xfc);
+    // without std the same ops still go up (cld first)
+    df_case!("rep movsb up", false; 0xfc, 0xf3, 0xa4, 0xfc);
+}
+
+#[test]
+fn std_and_cld_set_and_clear_df_and_pushfq_reports_it() {
+    let (s, _) = exec(&[0xfd], &[]);
+    assert_eq!(s.r[DF as usize], 1);
+    let (s, _) = exec(&[0xfd, 0xfc], &[]);
+    assert_eq!(s.r[DF as usize], 0);
+    // std ; pushfq ; pop rax: rflags bit 10
+    let (s, _) = exec(&[0xfd, 0x9c, 0x58, 0xfc], &[(RSP, 0x9000)]);
+    assert_eq!(s.r[0] >> 10 & 1, 1);
+    // popfq with bit 10 set sets DF (push imm32 0x402 ; popfq)
+    let (s, _) = exec(&[0x68, 0x02, 0x04, 0x00, 0x00, 0x9d], &[(RSP, 0x9000)]);
+    assert_eq!(s.r[DF as usize], 1);
+}
+
+// ---- rdrand / rdseed
+
+#[test]
+fn rdrand_and_rdseed_lift_to_a_runtime_helper_call() {
+    for (code, reg, bits, seed) in [
+        (&[0x0f, 0xc7, 0xf0][..], 0u32, 32u32, 0u32), // rdrand eax
+        (&[0x49, 0x0f, 0xc7, 0xf3][..], 11, 64, 0), // rdrand r11
+        (&[0x66, 0x0f, 0xc7, 0xf2][..], 2, 16, 0), // rdrand dx
+        (&[0x48, 0x0f, 0xc7, 0xf9][..], 1, 64, 1), // rdseed rcx
+        (&[0x0f, 0xc7, 0xff][..], 7, 32, 1), // rdseed edi
+    ] {
+        let f = lift_bytes(code);
+        let marked = f.blocks.values().flat_map(|b| b.insts.iter()).any(|i| {
+            matches!(i.op, Op::Unhandled { word, .. } if word & 0xffff == RAND_WORD
+                && 16u32 << (word >> 16 & 3) == bits && word >> 18 & 1 == seed && word >> 24 == reg)
+        });
+        assert!(marked, "{code:02x?}");
+        let c = crate::c_backend::emit_unit_x64(&[f]);
+        assert!(c.contains(&format!("rf_rdrand(r, {reg}, {bits}, {seed});")), "{code:02x?}\n{c}");
+    }
+    let h = crate::c_backend::runtime_header_x64();
+    assert!(h.contains("uint8_t ymmh[16][16]; } GuestRegsX64;") && h.contains("static inline void rf_rdrand("));
+}
