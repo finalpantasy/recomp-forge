@@ -353,6 +353,7 @@ impl Runtime {
             return 0;
         }
         let popped = self.heap.lock().unwrap().free.get_mut(&class).and_then(|v| v.pop());
+        let reused = popped.is_some();
         let blk = match popped {
             Some(b) => b,
             None => match self.mem.arena_alloc(1u64 << class, align.max(16)) {
@@ -362,6 +363,14 @@ impl Runtime {
         };
         // payload sits at the first `align` boundary that leaves room for the 16-byte header
         let payload = align_up(blk + 16, align);
+        if reused {
+            // recycled blocks start zeroed, like fresh pages (code that reads uninitialized memory gets the same
+            // answer whatever the allocation history was)
+            let len = (1u64 << class) - (payload - blk);
+            if let Some(p) = self.mem.ptr(payload, len) {
+                unsafe { std::ptr::write_bytes(p, 0, len as usize) };
+            }
+        }
         self.mem.write_u64(payload - 16, blk);
         self.mem.write_u64(payload - 8, class as u64 | 0xA11C_0000_0000);
         payload

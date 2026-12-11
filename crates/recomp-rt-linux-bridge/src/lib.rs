@@ -108,6 +108,15 @@ pub fn register(rt: &Arc<Runtime>, dll_dir: &Path) -> Report {
     });
     for n in 0..slots::N_THUNKS {
         let r = row(n);
+        if let Ok(skip) = std::env::var("RECOMP_BRIDGE_SKIP") {
+            let steam = r.dll == "steam_api64";
+            if (skip == "steam" && steam) || (skip == "fmod" && !steam) {
+                continue;
+            }
+        }
+        if std::env::var("RECOMP_BRIDGE_SKIPNAME").map_or(false, |s| s == r.name) {
+            continue;
+        }
         bind(rt, r.name, slots::THUNKS[n]);
         let lib = if r.dll == "steam_api64" {
             &mut rep.steam

@@ -40,6 +40,9 @@ struct Args {
     /// Forward FMOD and Steam imports to the Windows DLLs in this directory
     #[arg(long)]
     bridge_dir: Option<PathBuf>,
+    /// Debug: set the Steam env but do not register the bridge
+    #[arg(long)]
+    bridge_env_only: bool,
     /// Map X11/GLX/GL imports to Win32/WGL (recomp-rt-linux-gfx)
     #[arg(long)]
     gfx: bool,
@@ -239,7 +242,7 @@ fn note(name: &str) {
     let g = g();
     let s = MAIN_START.load(Ordering::Relaxed);
     let c = g.calls.load(Ordering::Relaxed);
-    if s != 0 && c < s + 400 {
+    if s != 0 && c < s + 1500 {
         let _ = writeln!(g.log.lock().unwrap(), "call: {name}");
     }
     g.calls.fetch_add(1, Ordering::Relaxed);
@@ -483,8 +486,12 @@ fn main() -> Result<()> {
         // a build not started by Steam is identified by environment (as a dev build would be)
         std::env::set_var("SteamAppId", "270880");
         std::env::set_var("SteamGameId", "270880");
-        let rep = recomp_rt_linux_bridge::register(&rt, d);
+        if a.bridge_env_only {
+            eprintln!("bridge: env only");
+        } else {
+            let rep = recomp_rt_linux_bridge::register(&rt, d);
         eprintln!("bridge: fmod mapped {} stubbed {}, steam mapped {} stubbed {}, dlls {:?}", rep.fmod.mapped, rep.fmod.stubbed.len(), rep.steam.mapped, rep.steam.stubbed.len(), rep.dlls);
+        }
     }
     let lib = unsafe { LoadLibraryA(format!("{}\0", a.lib.display()).as_ptr()) };
     if lib.is_null() {
