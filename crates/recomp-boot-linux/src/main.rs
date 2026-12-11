@@ -37,6 +37,12 @@ struct Args {
     /// Log file (runtime log, import trace, stop reason)
     #[arg(long)]
     log: PathBuf,
+    /// Forward FMOD and Steam imports to the Windows DLLs in this directory
+    #[arg(long)]
+    bridge_dir: Option<PathBuf>,
+    /// Map X11/GLX/GL imports to Win32/WGL (recomp-rt-linux-gfx)
+    #[arg(long)]
+    gfx: bool,
     /// Stop after this many seconds
     #[arg(long, default_value_t = 540)]
     seconds: u64,
@@ -76,6 +82,7 @@ type SetHooks = extern "C" fn(DispFn, UnhFn, SysFn);
 
 #[link(name = "kernel32")]
 extern "system" {
+    fn AddVectoredExceptionHandler(first: u32, h: extern "system" fn(*mut [usize; 2]) -> i32) -> *mut c_void;
     fn LoadLibraryA(p: *const u8) -> *mut c_void;
     fn GetProcAddress(h: *mut c_void, n: *const u8) -> *mut c_void;
     fn GetLastError() -> u32;
@@ -195,6 +202,26 @@ extern "C" fn hook_syscall(r: *mut CRegs, fs: u64) {
     from_regs(c, &regs);
     if let Some(code) = g.rt.exited() {
         stop(&format!("guest exit via syscall, code {code}"), code as i32);
+    }
+}
+
+static LIB_BASE: AtomicU64 = AtomicU64::new(0);
+
+extern "system" fn veh(p: *mut [usize; 2]) -> i32 {
+    unsafe {
+        let rec = (*p)[0] as *const u8;
+        let ctx = (*p)[1] as *const u8;
+        let code = *(rec as *const u32);
+        if code != 0xC000_0005 && code != 0xC000_001D && code != 0xC000_0096 && code != 0xC000_0094 {
+            return 0;
+        }
+        let addr = *(rec.add(16) as *const u64);
+        let info0 = *(rec.add(32) as *const u64);
+        let info1 = *(rec.add(40) as *const u64);
+        let rip = *(ctx.add(0xF8) as *const u64);
+        let rsp = *(ctx.add(0x98) as *const u64);
+        let base = LIB_BASE.load(Ordering::Relaxed);
+        stop(&format!("host exception {code:#x} at rip {rip:#x} (lifted.dll rva {:#x}), access {info0} address {info1:#x}, rsp {rsp:#x}, pc-ish {addr:#x}", rip.wrapping_sub(base)), 139);
     }
 }
 
@@ -434,12 +461,21 @@ fn main() -> Result<()> {
     let mut over = BTreeMap::new();
     over.insert("__libc_start_main".to_string(), add_import(&rt, "__libc_start_main", libc_start_main));
     *rt.x.cwd.lock().unwrap() = "/home/ats".into();
+    if a.gfx {
+        rt.set_resolver(Arc::new(|n| recomp_rt_linux_gfx::lookup_kind(n)));
+    }
     let (init, relocs, notes) = load_image(&rt, &file, &over)?;
 
+    if let Some(d) = &a.bridge_dir {
+        let rep = recomp_rt_linux_bridge::register(&rt, d);
+        eprintln!("bridge: fmod mapped {} stubbed {}, steam mapped {} stubbed {}, dlls {:?}", rep.fmod.mapped, rep.fmod.stubbed.len(), rep.steam.mapped, rep.steam.stubbed.len(), rep.dlls);
+    }
     let lib = unsafe { LoadLibraryA(format!("{}\0", a.lib.display()).as_ptr()) };
     if lib.is_null() {
         bail!("LoadLibrary {} failed: error {}", a.lib.display(), unsafe { GetLastError() });
     }
+    LIB_BASE.store(lib as u64, Ordering::Relaxed);
+    unsafe { AddVectoredExceptionHandler(1, veh) };
     let sym = |n: &str| -> Result<*mut c_void> {
         let p = unsafe { GetProcAddress(lib, format!("{n}\0").as_ptr()) };
         if p.is_null() {
@@ -514,7 +550,7 @@ fn main() -> Result<()> {
     for s in &a.guest_args {
         argv.push(push_str(s, &mut sp));
     }
-    let env = ["HOME=/home/ats", "USER=ats", "PWD=/game", "LANG=en_US.UTF-8", "PATH=/usr/bin:/bin", "SHELL=/bin/sh", "SteamAppId=270880", "SteamGameId=270880"];
+    let env = ["HOME=/home/ats", "USER=ats", "PWD=/game", "LANG=en_US.UTF-8", "PATH=/usr/bin:/bin", "SHELL=/bin/sh", "DISPLAY=:0", "SteamAppId=270880", "SteamGameId=270880"];
     let envp: Vec<u64> = env.iter().map(|s| push_str(s, &mut sp)).collect();
     for (s, p) in env.iter().zip(&envp) {
         if let Some((k, v)) = s.split_once('=') {

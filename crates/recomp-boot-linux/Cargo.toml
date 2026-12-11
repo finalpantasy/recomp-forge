@@ -16,3 +16,5 @@ recomp-rt-linux = { path = "../recomp-rt-linux" }
 object.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+recomp-rt-linux-gfx = { path = "../recomp-rt-linux-gfx" }
+recomp-rt-linux-bridge = { path = "../recomp-rt-linux-bridge" }
