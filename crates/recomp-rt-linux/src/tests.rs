@@ -188,7 +188,7 @@ fn files_with_path_mapping_and_syscalls() {
     let dir = std::env::temp_dir().join(format!("rtlinux-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), b"0123456789").unwrap();
-    let pm = PathMap { rules: vec![("/game".into(), dir.clone())] };
+    let pm = PathMap { rules: vec![("/game".into(), dir.clone())], ..Default::default() };
     let (rt, mut r) = rt_with(pm);
     let buf = imp(&rt, &mut r, "malloc", &[64]);
     rt.mem.write(buf, b"/game/a.txt\0");
@@ -255,7 +255,11 @@ fn syscall_numbers_in_use() {
     assert_eq!(syscall::sys(&rt, &mut r, 39, a), std::process::id() as i64);
     assert_eq!(syscall::sys(&rt, &mut r, 186, a), r.fs_base as i64);
     assert_eq!(syscall::sys(&rt, &mut r, 78, a), 0);
-    assert_eq!(syscall::sys(&rt, &mut r, 89, a), -syscall::EINVAL);
+    assert_eq!(syscall::sys(&rt, &mut r, 89, a), -syscall::EFAULT);
+    let p = rt.guest_str("/proc/self/exe");
+    let buf = rt.heap_alloc(64, 16);
+    let n = syscall::sys(&rt, &mut r, 89, [p, buf, 64, 0, 0, 0]);
+    assert_eq!(rt.mem.read_vec(buf, n as usize).unwrap(), b"/game/bin/linux_x64/amtrucks");
     assert_eq!(syscall::sys(&rt, &mut r, 61, a), -syscall::ECHILD);
     assert_eq!(syscall::sys(&rt, &mut r, 22, a), -syscall::ENOSYS);
     assert_eq!(syscall::sys(&rt, &mut r, 234, a), 0);
@@ -273,4 +277,36 @@ fn reserve_is_translating_and_bounded() {
     assert!(m.write_u64(0x10000010, 42));
     assert_eq!(m.read_u64(0x10000010), 42);
     assert!(!m.write_u64(0x10000000 + (1 << 21), 1));
+}
+
+#[test]
+fn heap_is_safe_from_foreign_threads() {
+    let (rt, _) = rt_with(PathMap::default());
+    let hs: Vec<_> = (0..8)
+        .map(|t| {
+            let rt = rt.clone();
+            std::thread::spawn(move || {
+                let mut seen = vec![];
+                for i in 0..500u64 {
+                    let p = rt.heap_alloc(16 + (i % 7) * 40, 16);
+                    assert!(p != 0);
+                    rt.mem.write_u64(p, t * 1000 + i);
+                    seen.push(p);
+                    if i % 3 == 0 {
+                        let q = seen.swap_remove(0);
+                        rt.heap_free(q);
+                    }
+                }
+                for p in &seen {
+                    assert!(rt.mem.read_u64(*p) / 1000 == t);
+                }
+                seen
+            })
+        })
+        .collect();
+    let mut all: Vec<u64> = hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
+    let n = all.len();
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), n, "two live blocks share an address");
 }

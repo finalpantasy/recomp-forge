@@ -20,6 +20,7 @@ pub mod runtime;
 pub mod state;
 pub mod stdio;
 pub mod stubs;
+pub mod synth;
 pub mod sysx;
 pub mod syscall;
 

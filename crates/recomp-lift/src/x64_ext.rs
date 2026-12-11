@@ -364,18 +364,6 @@ impl Xb {
             M::Aesenc | M::Aesenclast | M::Aesdec | M::Aesdeclast | M::Aesimc
             | M::Aeskeygenassist => return self.aes(ins),
             M::Pclmulqdq => return self.pclmul(ins),
-            M::Psubusb | M::Psubusw => {
-                let d = xd(ins, 0)?;
-                let b = self.xsrc(ins, 1)?;
-                let a = self.xget(d);
-                let bits = if mn == M::Psubusb { 8 } else { 16 };
-                let r = self.lanes2(a, b, bits, |x, p, q| {
-                    let df = x.sub(p, q);
-                    let lt = x.cmp(CmpOp::Ult, W64, p, q);
-                    x.sel(lt, Val::C(0), df)
-                });
-                self.xset(d, r);
-            }
             M::Pinsrd | M::Pinsrq => {
                 let d = xd(ins, 0)?;
                 let a = self.xget(d);
@@ -468,27 +456,6 @@ impl Xb {
                 self.wr(AF, Val::C(0));
                 self.szp(res, bits);
             }
-            M::Rorx => {
-                let d = self.opnd(ins, 0)?;
-                let bits = osize(d, ins)?;
-                let s = self.opnd(ins, 1)?;
-                let v = self.read(s, bits);
-                let k = (ins.immediate(2) as u64) & (bits as u64 - 1);
-                let w = if bits == 64 { W64 } else { W::W32 };
-                let r = self.binw(BinOp::Ror, w, v, Val::C(k));
-                self.write(d, r);
-            }
-            M::Andn => {
-                let d = self.opnd(ins, 0)?;
-                let bits = osize(d, ins)?;
-                let (s1, s2) = (self.opnd(ins, 1)?, self.opnd(ins, 2)?);
-                let a = self.read(s1, bits);
-                let b = self.read(s2, bits);
-                let na = self.xor(a, Val::C(mask(bits)));
-                let r = self.band(na, b);
-                self.write(d, r);
-                self.logic_flags(r, bits);
-            }
             M::Enter => {
                 let size = (ins.immediate(0) as u64) & 0xffff;
                 let level = (ins.immediate(1) as u32) & 31;
@@ -509,36 +476,6 @@ impl Xb {
                 let sp = self.rd(RSP);
                 let sp = self.sub(sp, Val::C(size));
                 self.wr(RSP, sp);
-            }
-            M::Jrcxz | M::Jecxz | M::Loop | M::Loope | M::Loopne => {
-                if ins.op_kind(0) != OpKind::NearBranch64 {
-                    return None;
-                }
-                let narrow = mn == M::Jecxz || format!("{:?}", ins.code()).ends_with("ECX");
-                let bits = if narrow { 32 } else { 64 };
-                let c = self.rd(RCX);
-                let c = self.and(c, mask(bits));
-                let cond = if matches!(mn, M::Jrcxz | M::Jecxz) {
-                    self.cmp(CmpOp::Eq, W64, c, Val::C(0))
-                } else {
-                    let c1 = self.sub(c, Val::C(1));
-                    let c1 = self.and(c1, mask(bits));
-                    self.write(O::R(RCX, bits, false), c1);
-                    let nz = self.cmp(CmpOp::Ne, W64, c1, Val::C(0));
-                    match mn {
-                        M::Loope => {
-                            let zf = self.rd(ZF);
-                            self.band(nz, zf)
-                        }
-                        M::Loopne => {
-                            let zf = self.rd(ZF);
-                            let nzf = self.not1(zf);
-                            self.band(nz, nzf)
-                        }
-                        _ => nz,
-                    }
-                };
-                return Some(Flow::CondBr(cond, ins.near_branch_target(), next));
             }
             M::Pushfq => {
                 let mut acc = Val::C(0x202);

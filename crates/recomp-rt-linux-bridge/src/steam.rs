@@ -10,7 +10,13 @@ use std::sync::{Arc, Mutex};
 
 macro_rules! s {
     ($n:expr, $sig:expr, $ret:expr) => {
-        Row { name: $n, cname: $n, dll: "steam_api64", sig: $sig, ret: $ret }
+        Row {
+            name: $n,
+            cname: $n,
+            dll: "steam_api64",
+            sig: $sig,
+            ret: $ret,
+        }
     };
 }
 
@@ -60,7 +66,11 @@ struct Proxy {
 #[repr(C)]
 struct Vt([*const (); 3]);
 unsafe impl Sync for Vt {}
-static VT: Vt = Vt([run_cr as *const (), run_cb as *const (), size_cb as *const ()]);
+static VT: Vt = Vt([
+    run_cr as *const (),
+    run_cb as *const (),
+    size_cb as *const (),
+]);
 
 static PROXIES: Mutex<Vec<(u64, bool, usize)>> = Mutex::new(Vec::new());
 
@@ -103,7 +113,14 @@ fn proxy_for(rt: &Arc<Runtime>, guest: u64, cr: bool, make: bool) -> Option<*mut
     if !make {
         return None;
     }
-    let p = Box::into_raw(Box::new(Proxy { vt: &VT, flags: 0, pad: [0; 3], icb: 0, guest, rt: rt.clone() }));
+    let p = Box::into_raw(Box::new(Proxy {
+        vt: &VT,
+        flags: 0,
+        pad: [0; 3],
+        icb: 0,
+        guest,
+        rt: rt.clone(),
+    }));
     v.push((guest, cr, p as usize));
     Some(p)
 }
@@ -116,30 +133,43 @@ fn sync_to_guest(rt: &Runtime, p: *mut Proxy) {
 
 // ---- interface proxies -------------------------------------------------------------------------
 
-static WRAPPED: Mutex<Vec<(usize, u64, u64)>> = Mutex::new(Vec::new());
+static WRAPPED: Mutex<Vec<(usize, u64, u64, u64)>> = Mutex::new(Vec::new());
 
-fn wrap(rt: &Arc<Runtime>, native: u64) -> u64 {
+fn wrap(rt: &Arc<Runtime>, native: u64, version: u64) -> u64 {
     if native == 0 {
         return 0;
     }
     let id = Arc::as_ptr(rt) as usize;
-    if let Some(e) = WRAPPED.lock().unwrap().iter().find(|e| e.0 == id && e.1 == native) {
+    if let Some(e) = WRAPPED
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|e| e.0 == id && e.1 == native && e.3 == version)
+    {
         return e.2;
     }
-    let obj = rt.heap_alloc(16, 16);
+    let obj = rt.heap_alloc(32, 16);
     let vt = rt.heap_alloc(8 * crate::slots::N_ST as u64, 16);
     for k in 0..crate::slots::N_ST {
-        rt.mem.write_u64(vt + 8 * k as u64, rt.import_addr(&format!("recomp_bridge_steam_slot_{k}")));
+        rt.mem.write_u64(
+            vt + 8 * k as u64,
+            rt.import_addr(&format!("recomp_bridge_steam_slot_{k}")),
+        );
     }
     rt.mem.write_u64(obj, vt);
     rt.mem.write_u64(obj + 8, native);
-    WRAPPED.lock().unwrap().push((id, native, obj));
+    rt.mem.write_u64(obj + 16, version);
+    WRAPPED.lock().unwrap().push((id, native, obj, version));
     obj
 }
 
 pub fn bind_slots(rt: &Arc<Runtime>) {
     for k in 0..crate::slots::N_ST {
-        bind(rt, &format!("recomp_bridge_steam_slot_{k}"), crate::slots::ST_SLOTS[k]);
+        bind(
+            rt,
+            &format!("recomp_bridge_steam_slot_{k}"),
+            crate::slots::ST_SLOTS[k],
+        );
     }
 }
 
@@ -149,6 +179,10 @@ pub fn bind_slots(rt: &Arc<Runtime>) {
 pub fn slot(rt: &Arc<Runtime>, r: &mut Regs, k: usize) {
     let this = r.gpr[RDI];
     let native = rt.mem.read_u64(this + 8);
+    let t = rt.mem.read_u64(this + 16);
+    if t != u64::MAX && crate::steam_if::forward(rt, r, t as usize, k) {
+        return;
+    }
     let (nvt, f);
     unsafe {
         nvt = *(native as *const u64);
@@ -180,12 +214,21 @@ pub fn try_special(rt: &Arc<Runtime>, r: &mut Regs, row: &Row, n: usize) -> bool
             r.set_ret(a0 + 16);
         }
         "SteamInternal_CreateInterface" => {
-            let nat = if proc == 0 { 0 } else { win::call(proc, &[hp(rt, a0)]).0 };
-            r.set_ret(wrap(rt, nat));
+            let nat = if proc == 0 {
+                0
+            } else {
+                win::call(proc, &[hp(rt, a0)]).0
+            };
+            r.set_ret(wrap(rt, nat, version_of(rt, a0)));
         }
-        "SteamInternal_FindOrCreateGameServerInterface" | "SteamInternal_FindOrCreateUserInterface" => {
-            let nat = if proc == 0 { 0 } else { win::call(proc, &[a0 & 0xffff_ffff, hp(rt, a1)]).0 };
-            r.set_ret(wrap(rt, nat));
+        "SteamInternal_FindOrCreateGameServerInterface"
+        | "SteamInternal_FindOrCreateUserInterface" => {
+            let nat = if proc == 0 {
+                0
+            } else {
+                win::call(proc, &[a0 & 0xffff_ffff, hp(rt, a1)]).0
+            };
+            r.set_ret(wrap(rt, nat, version_of(rt, a1)));
         }
         "SteamAPI_RegisterCallback" | "SteamAPI_RegisterCallResult" => {
             let cr = row.name.ends_with("Result");
@@ -204,11 +247,21 @@ pub fn try_special(rt: &Arc<Runtime>, r: &mut Regs, row: &Row, n: usize) -> bool
                     win::call(proc, &[p as u64, a1]);
                     sync_to_guest(rt, p);
                 }
-                PROXIES.lock().unwrap().retain(|e| !(e.0 == a0 && e.1 == cr));
+                PROXIES
+                    .lock()
+                    .unwrap()
+                    .retain(|e| !(e.0 == a0 && e.1 == cr));
                 drop(unsafe { Box::from_raw(p) });
             }
             r.set_ret(0);
         }
     }
     true
+}
+
+/// Method table index for the interface version string the guest passed (u64::MAX: unknown, the
+/// proxy then forwards integer-class arguments only).
+fn version_of(rt: &Runtime, guest_str: u64) -> u64 {
+    let s = rt.mem.cstr(guest_str).unwrap_or_default();
+    crate::steam_if::lookup(&String::from_utf8_lossy(&s)).map_or(u64::MAX, |i| i as u64)
 }

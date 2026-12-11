@@ -41,9 +41,13 @@ pub struct Import {
     pub f: HostFn,
 }
 
+pub type Resolver = Arc<dyn Fn(&str) -> Option<(Kind, HostFn)> + Send + Sync>;
+
 #[derive(Default)]
 pub struct ImportTable {
     pub imports: Vec<Import>,
+    /// Consulted before the built-in resolution when a name is first bound.
+    pub resolver: Option<Resolver>,
     by_name: HashMap<String, usize>,
 }
 
@@ -53,7 +57,7 @@ impl ImportTable {
         if let Some(&i) = self.by_name.get(name) {
             return STUB_BASE + i as u64 * STUB_SIZE;
         }
-        let (kind, f) = crate::resolve(name);
+        let (kind, f) = self.resolver.as_ref().and_then(|r| r(name)).unwrap_or_else(|| crate::resolve(name));
         self.imports.push(Import { name: name.to_string(), kind, f });
         let i = self.imports.len() - 1;
         self.by_name.insert(name.to_string(), i);
@@ -71,10 +75,27 @@ impl ImportTable {
 #[derive(Default, Clone)]
 pub struct PathMap {
     pub rules: Vec<(String, std::path::PathBuf)>,
+    /// Guest prefixes that refuse writes (EACCES).
+    pub readonly: Vec<String>,
 }
 
 impl PathMap {
+    /// "/" and the ancestors of mapped prefixes (/home for /home/ats): they exist but are not host dirs.
+    pub fn is_virtual_dir(&self, guest: &str) -> bool {
+        let g = guest.trim_end_matches('/');
+        g.is_empty() || self.rules.iter().any(|(p, _)| p.len() > g.len() && p.starts_with(g) && p.as_bytes()[g.len()] == b'/')
+    }
+
+    pub fn is_readonly(&self, guest: &str) -> bool {
+        self.readonly.iter().any(|p| guest == p || guest.strip_prefix(p.as_str()).map_or(false, |r| r.starts_with('/')))
+    }
+
     pub fn map(&self, guest: &str) -> Option<std::path::PathBuf> {
+        if let Some((_, home)) = self.rules.iter().find(|(p, _)| p == "/home/ats") {
+            if let Some(s) = crate::synth::path(&home.join(".synth"), guest) {
+                return Some(s);
+            }
+        }
         for (prefix, host) in &self.rules {
             if guest == prefix {
                 return Some(host.clone());
@@ -147,6 +168,15 @@ pub struct Runtime {
     pub main_stack: u64,
 }
 
+thread_local! {
+    static CUR_IMPORT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+/// Import id (index in `ImportTable::imports`) of the host function now running on this thread.
+pub fn current_import() -> usize {
+    CUR_IMPORT.with(|c| c.get())
+}
+
 pub const NO_EXIT: i64 = i64::MIN;
 const CANARY: u64 = 0x5eed_c0de_1234_5600;
 
@@ -208,6 +238,11 @@ impl Runtime {
         self.mem.write_u64(slot, a)
     }
 
+    /// Install a resolver tried before the built-in one for names bound from now on.
+    pub fn set_resolver(&self, r: Resolver) {
+        self.imports.write().unwrap().resolver = Some(r);
+    }
+
     pub fn set_dispatch(&self, d: Arc<dyn Dispatch>) {
         *self.dispatch.write().unwrap() = Some(d);
     }
@@ -223,6 +258,8 @@ impl Runtime {
             if kind != Kind::Forwarded {
                 self.log(format!("{kind:?}: {name}"));
             }
+            let id = ((target - STUB_BASE) / STUB_SIZE) as usize;
+            CUR_IMPORT.with(|c| c.set(id));
             f(self, regs);
             return;
         }

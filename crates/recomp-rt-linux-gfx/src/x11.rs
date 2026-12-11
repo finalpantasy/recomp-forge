@@ -41,6 +41,11 @@ struct Win {
     overlapped: bool,
     fullscreen: bool,
     saved: (isize, RECT),
+    /// Windowed style (`WS_*`) without the visible bit; changed by `XSetWMNormalHints`.
+    style: u32,
+    /// Min and max client size from the size hints, for `WM_GETMINMAXINFO`.
+    min: Option<(i32, i32)>,
+    max: Option<(i32, i32)>,
 }
 
 #[derive(Default)]
@@ -248,6 +253,25 @@ pub fn on_message(hwnd: usize, msg: u32, wp: usize, lp: isize) -> Option<isize> 
     let mut s = st();
     let id = *s.by_hwnd.get(&hwnd)?;
     match msg {
+        0x24 => {
+            // WM_GETMINMAXINFO: outer track sizes from the min and max client sizes of the hints
+            let (style, min, max) = { let w = s.wins.get(&id)?; (w.style, w.min, w.max) };
+            let outer = |c: (i32, i32)| {
+                let mut rc = RECT { left: 0, top: 0, right: c.0, bottom: c.1 };
+                unsafe { AdjustWindowRectEx(&mut rc, style, 0, 0) };
+                (rc.right - rc.left, rc.bottom - rc.top)
+            };
+            let mm = lp as *mut i32;
+            if let Some(m) = min {
+                let o = outer(m);
+                unsafe { *mm.add(6) = o.0; *mm.add(7) = o.1 };
+            }
+            if let Some(m) = max {
+                let o = outer(m);
+                unsafe { *mm.add(8) = o.0; *mm.add(9) = o.1 };
+            }
+            Some(0)
+        }
         0x100 | 0x104 => {
             let ty = if lp & (1 << 30) != 0 { KEY_RELEASE } else { 0 };
             if ty == KEY_RELEASE {
@@ -487,7 +511,7 @@ fn x_create_window(rt: &Arc<Runtime>, r: &mut Regs) {
     s.next_id += 1;
     s.wins.insert(
         id,
-        Win { hwnd, hdc, display: dpy, blank_cursor: false, delete_atom: false, w, h, x, y, overlapped, fullscreen: false, saved: (0, RECT::default()) },
+        Win { hwnd, hdc, display: dpy, blank_cursor: false, delete_atom: false, w, h, x, y, overlapped, fullscreen: false, saved: (0, RECT::default()), style, min: None, max: None },
     );
     s.by_hwnd.insert(hwnd, id);
     r.set_ret(id as u64);
@@ -548,7 +572,7 @@ fn move_resize(id: u32, x: Option<i32>, y: Option<i32>, size: Option<(i32, i32)>
     let (hwnd, ov, cur) = {
         let s = st();
         match s.wins.get(&id) {
-            Some(w) => (w.hwnd, w.overlapped, (w.x, w.y, w.w, w.h)),
+            Some(w) => (w.hwnd, w.overlapped.then_some(w.style), (w.x, w.y, w.w, w.h)),
             None => return,
         }
     };
@@ -556,8 +580,8 @@ fn move_resize(id: u32, x: Option<i32>, y: Option<i32>, size: Option<(i32, i32)>
     let (w, h) = size.unwrap_or((cur.2, cur.3));
     on_ui(|| unsafe {
         let mut rc = RECT { left: 0, top: 0, right: w, bottom: h };
-        if ov {
-            AdjustWindowRectEx(&mut rc, WS_OVERLAPPEDWINDOW, 0, 0);
+        if let Some(st) = ov {
+            AdjustWindowRectEx(&mut rc, st, 0, 0);
         }
         // SWP_NOZORDER | SWP_NOACTIVATE
         SetWindowPos(hwnd, 0, x + rc.left, y + rc.top, rc.right - rc.left, rc.bottom - rc.top, 0x14);
@@ -623,10 +647,10 @@ fn x_set_input_focus(_: &Arc<Runtime>, r: &mut Regs) {
 }
 
 fn set_fullscreen(id: u32, on: bool) {
-    let (hwnd, cur) = {
+    let (hwnd, cur, wstyle) = {
         let s = st();
         match s.wins.get(&id) {
-            Some(w) => (w.hwnd, w.fullscreen),
+            Some(w) => (w.hwnd, w.fullscreen, w.style),
             None => return,
         }
     };
@@ -642,7 +666,7 @@ fn set_fullscreen(id: u32, on: bool) {
             SetWindowPos(hwnd, 0, 0, 0, sw, sh, 0x24);
             Some(rc)
         } else {
-            SetWindowLongPtrW(hwnd, -16, (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | 0x10000000) as isize);
+            SetWindowLongPtrW(hwnd, -16, (wstyle | 0x10000000) as isize);
             None
         }
     });
@@ -1026,7 +1050,8 @@ pub fn lookup(name: &str) -> Option<HostFn> {
     Some(match name {
         "XOpenDisplay" => x_open_display,
         "XCloseDisplay" | "XFlush" | "XSync" | "XFree" | "XResetScreenSaver" | "XQueryColors" | "XSetICFocus" | "XDestroyIC" | "XFilterEvent" | "XFreeCursor" | "XFreePixmap" | "XkbFreeKeyboard"
-        | "XkbFreeNames" | "XSetWMNormalHints" | "XDeleteProperty" => zero,
+        | "XkbFreeNames" | "XDeleteProperty" => zero,
+        "XSetWMNormalHints" => x_set_wm_normal_hints,
         "XInitThreads" | "XSetTransientForHint" => one,
         "XInternAtom" => x_intern_atom,
         "XAllocSizeHints" => x_alloc_size_hints,
@@ -1069,5 +1094,59 @@ pub fn lookup(name: &str) -> Option<HostFn> {
 /// Names `lookup` maps to a no-op or constant (reported as stubbed).
 pub const STUBBED: &[&str] = &[
     "XCloseDisplay", "XFlush", "XSync", "XFree", "XResetScreenSaver", "XQueryColors", "XSetICFocus", "XDestroyIC", "XFilterEvent", "XFreeCursor", "XFreePixmap", "XkbFreeKeyboard", "XkbFreeNames",
-    "XSetWMNormalHints", "XDeleteProperty", "XInitThreads", "XSetTransientForHint", "XCreateColormap", "XOpenIM", "XCreateIC",
+    "XDeleteProperty", "XInitThreads", "XSetTransientForHint", "XCreateColormap", "XOpenIM", "XCreateIC",
 ];
+
+/// `XSetWMNormalHints(dpy, window, XSizeHints*)`. Layout from Xlib.h/Xutil.h (64-bit): flags
+/// (long) at 0, min size at 24, max size at 32, width and height at 16 and 20. PMinSize (16) and
+/// PMaxSize (32) give the limits; equal limits fix the window: no thick frame, no maximize box,
+/// client area resized to that size. PSize (8) without limits only sets the client size.
+fn x_set_wm_normal_hints(rt: &Arc<Runtime>, r: &mut Regs) {
+    let (id, h) = (r.arg(1) as u32, r.arg(2));
+    r.set_ret(0);
+    if h == 0 {
+        return;
+    }
+    let flags = rt.mem.read_u64(h);
+    let rd = |o: u64| rt.mem.read_u32(h + o) as i32;
+    let min = (flags & 16 != 0).then(|| (rd(24).max(1), rd(28).max(1)));
+    let max = (flags & 32 != 0).then(|| (rd(32).max(1), rd(36).max(1)));
+    let fixed = matches!((min, max), (Some(a), Some(b)) if a == b);
+    let (hwnd, style0, overlapped) = {
+        let s = st();
+        match s.wins.get(&id) {
+            Some(w) => (w.hwnd, w.style, w.overlapped),
+            None => return,
+        }
+    };
+    if !overlapped {
+        return;
+    }
+    const THICK_MAX: u32 = 0x0004_0000 | 0x0001_0000; // WS_THICKFRAME | WS_MAXIMIZEBOX
+    let style = if fixed { style0 & !THICK_MAX } else { style0 | THICK_MAX };
+    let target = if fixed { min } else { None };
+    on_ui(|| unsafe {
+        if style != style0 {
+            let cur = GetWindowLongPtrW(hwnd, -16) as u32;
+            SetWindowLongPtrW(hwnd, -16, ((cur & 0x1000_0000) | style) as isize);
+        }
+        if let Some(c) = target {
+            let mut rc = RECT { left: 0, top: 0, right: c.0, bottom: c.1 };
+            AdjustWindowRectEx(&mut rc, style, 0, 0);
+            // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+            SetWindowPos(hwnd, 0, 0, 0, rc.right - rc.left, rc.bottom - rc.top, 0x36);
+        } else if style != style0 {
+            SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x37); // frame change only
+        }
+    });
+    let mut s = st();
+    if let Some(w) = s.wins.get_mut(&id) {
+        w.style = style;
+        w.min = min;
+        w.max = max;
+        if let Some(c) = target {
+            w.w = c.0;
+            w.h = c.1;
+        }
+    }
+}

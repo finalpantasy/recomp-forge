@@ -276,7 +276,7 @@ impl Xb {
     fn tag(&self, k: u64) -> u64 {
         self.addr | (k << 60)
     }
-    fn push(&mut self, op: Op) {
+    pub(crate) fn push(&mut self, op: Op) {
         self.insts.push(Inst {
             addr: self.addr,
             op,
@@ -773,6 +773,33 @@ impl Xb {
             }
             M::Clc => self.wr(CF, Val::C(0)),
             M::Wait | M::Rdsspq | M::Rdsspd | M::Incsspq | M::Incsspd => {}
+            M::Andn => {
+                // BMI1: dest = ~src1 & src2 (flags: SF, ZF from the result, CF = OF = 0).
+                let d = self.opnd(ins, 0)?;
+                let bits = osize(d, ins)?;
+                let s1 = self.opnd(ins, 1)?;
+                let s2 = self.opnd(ins, 2)?;
+                let a = self.read(s1, bits);
+                let b = self.read(s2, bits);
+                let na = self.xor(a, Val::C(mask(bits)));
+                let r = self.bin(BinOp::And, na, b);
+                self.write(d, r);
+                self.szp(r, bits);
+                self.wr(CF, Val::C(0));
+                self.wr(OF, Val::C(0));
+            }
+            M::Rorx => {
+                let d = self.opnd(ins, 0)?;
+                let bits = osize(d, ins)?;
+                let s = self.opnd(ins, 1)?;
+                let v = self.read(s, bits);
+                let k = (ins.immediate(2) as u32) & (bits - 1);
+                let lo = self.shr(v, k);
+                let hi = if k == 0 { Val::C(0) } else { self.shl(v, bits - k) };
+                let r = self.or(lo, hi);
+                let r = self.and(r, mask(bits));
+                self.write(d, r);
+            }
             M::Cld => {}
             M::Sahf => {
                 let a = self.rd(RAX);
@@ -1230,6 +1257,30 @@ impl Xb {
                     return None;
                 }
                 let c = self.cond(ins.condition_code());
+                return Some(Flow::CondBr(c, ins.near_branch_target(), next));
+            }
+            M::Jrcxz | M::Jecxz | M::Loop | M::Loope | M::Loopne => {
+                if ins.op_kind(0) != OpKind::NearBranch64 {
+                    return None;
+                }
+                let wide = mn != M::Jecxz;
+                let mut cx = self.rd(RCX);
+                if !wide {
+                    cx = self.and(cx, 0xffff_ffff);
+                }
+                let c = if matches!(mn, M::Jrcxz | M::Jecxz) {
+                    self.cmp(CmpOp::Eq, W64, cx, Val::C(0))
+                } else {
+                    let n = self.sub(cx, Val::C(1));
+                    self.wr(RCX, n);
+                    let mut c = self.cmp(CmpOp::Ne, W64, n, Val::C(0));
+                    if mn != M::Loop {
+                        let z = self.rd(ZF);
+                        let z = if mn == M::Loope { z } else { self.not1(z) };
+                        c = self.bin(BinOp::And, c, z);
+                    }
+                    c
+                };
                 return Some(Flow::CondBr(c, ins.near_branch_target(), next));
             }
             M::Jmp => {

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 const IP: u64 = 0x1000;
 
 fn lift_bytes(code: &[u8]) -> Func {
-    let mut xb = Xb::new(BTreeMap::new());
+    let mut xb = Xb::new(BTreeMap::from([(IP, 0)])); // entry is block 0, so new ids start at 1
     xb.open(0, IP, false);
     let mut dec = Decoder::with_ip(64, code, IP, DecoderOptions::NONE);
     let mut ins = iced_x86::Instruction::default();
@@ -746,4 +746,65 @@ fn byte_string_ops_scasb_cmpsb_lodsb_xlatb() {
     ];
     let (s, _) = exec(&code, &[(6, 0x7000), (3, 0x7200)]);
     assert_eq!((s.r[0] & 0xff, s.r[6]), (0x2a, 0x7001));
+}
+
+#[test]
+fn jrcxz_and_loop_branch_on_rcx() {
+    // jrcxz +0 at the end: both edges go to the next instruction; check the condition value via a Br.
+    for (code, rcx, zf, taken) in [
+        (vec![0xe3u8, 0x00], 0u64, 0u64, true),
+        (vec![0xe3, 0x00], 5, 0, false),
+        (vec![0xe2, 0x00], 1, 0, false),
+        (vec![0xe2, 0x00], 3, 0, true),
+        (vec![0xe0, 0x00], 3, 1, false),
+        (vec![0xe0, 0x00], 3, 0, true),
+        (vec![0xe1, 0x00], 3, 1, true),
+    ] {
+        let mut xb = Xb::new(BTreeMap::new());
+        xb.open(0, IP, false);
+        let mut dec = Decoder::with_ip(64, &code, IP, DecoderOptions::NONE);
+        let ins = dec.decode();
+        let fl = xb.lift(&ins, 0).expect("lifts");
+        let Flow::CondBr(c, _, _) = fl else { panic!("not a conditional branch") };
+        xb.push(Op::WriteReg { reg: 0, v: c });
+        xb.close(Term::Return, IP);
+        let f = Func { entry_addr: IP, name: "t".into(), entry: 0, blocks: std::mem::take(&mut xb.done), next_temp: xb.next_temp, asm: BTreeMap::new() };
+        let mut st = State { r: [0; NUM_REGS] };
+        st.r[1] = rcx;
+        st.r[ZF as usize] = zf;
+        let o = run(&f, st, Mem::new(1), 100).unwrap();
+        assert_eq!(o.state.r[0] & 1 == 1, taken, "{code:02x?} rcx {rcx} zf {zf}");
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn psubus_andn_rorx_match_expected() {
+    use std::arch::x86_64::*;
+    let a = A;
+    let b = B;
+    let mut i = xmm(1, a.0, a.1).to_vec();
+    i.extend(xmm(2, b.0, b.1));
+    let (s, _) = exec(&[0x66, 0x0f, 0xd8, 0xca], &i); // psubusb xmm1, xmm2
+    let w = unsafe {
+        let r = _mm_subs_epu8(std::mem::transmute(h(a.0, a.1)), std::mem::transmute(h(b.0, b.1)));
+        q(std::mem::transmute(r))
+    };
+    assert_eq!(x(&s, 1), w);
+    let (s, _) = exec(&[0x66, 0x0f, 0xd9, 0xca], &i); // psubusw
+    let w = unsafe {
+        q(std::mem::transmute(_mm_subs_epu16(std::mem::transmute(h(a.0, a.1)), std::mem::transmute(h(b.0, b.1)))))
+    };
+    assert_eq!(x(&s, 1), w);
+    let (s, _) = exec(&[0x66, 0x0f, 0xdc, 0xca], &i); // paddusb
+    let w = unsafe {
+        q(std::mem::transmute(_mm_adds_epu8(std::mem::transmute(h(a.0, a.1)), std::mem::transmute(h(b.0, b.1)))))
+    };
+    assert_eq!(x(&s, 1), w);
+    // andn rax, rbx, rcx (VEX.NDS.LZ.0F38.W1 F2 /r): rax = ~rbx & rcx
+    let (s, _) = exec(&[0xc4, 0xe2, 0xe0, 0xf2, 0xc1], &[(3, 0xff00), (1, 0x1234_5678)]);
+    assert_eq!(s.r[0], 0x1234_5678 & !0xff00);
+    // rorx rax, rbx, 8 (VEX.LZ.F2.0F3A.W1 F0 /r ib)
+    let (s, _) = exec(&[0xc4, 0xe3, 0xfb, 0xf0, 0xc3, 8], &[(3, 0x1122_3344_5566_7788)]);
+    assert_eq!(s.r[0], 0x8811_2233_4455_6677);
 }

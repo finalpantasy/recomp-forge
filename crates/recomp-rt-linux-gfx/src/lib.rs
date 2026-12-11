@@ -11,7 +11,10 @@
 compile_error!("recomp-rt-linux-gfx needs Windows");
 
 pub mod gl;
+pub mod cb;
+mod glmap;
 pub mod pool;
+mod vkxlate;
 mod table;
 pub mod vk;
 pub mod win;

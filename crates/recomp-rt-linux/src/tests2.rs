@@ -62,7 +62,7 @@ fn tmpdir(tag: &str) -> std::path::PathBuf {
     d
 }
 fn data_map(d: &std::path::Path) -> PathMap {
-    PathMap { rules: vec![("/data".into(), d.to_path_buf())] }
+    PathMap { rules: vec![("/data".into(), d.to_path_buf())], ..Default::default() }
 }
 
 #[test]

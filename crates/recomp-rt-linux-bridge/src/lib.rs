@@ -14,6 +14,8 @@
 mod fmod_rows;
 mod slots;
 mod steam;
+mod steam_if;
+mod steam_tables;
 pub mod win;
 
 use recomp_rt_linux::regs::*;
@@ -82,12 +84,20 @@ pub fn register(rt: &Arc<Runtime>, dll_dir: &Path) -> Report {
     for (n, h) in dlls {
         rep.dlls.push((n.clone(), *h != 0));
     }
-    let module = |d: &str| dlls.iter().find(|(n, _)| n == d || (d == "steam" && n == "steam_api64")).map_or(0, |x| x.1);
+    let module = |d: &str| {
+        dlls.iter()
+            .find(|(n, _)| n == d || (d == "steam" && n == "steam_api64"))
+            .map_or(0, |x| x.1)
+    };
     let procs = PROCS.get_or_init(|| {
         (0..slots::N_THUNKS)
             .map(|n| {
                 let r = row(n);
-                let m = module(if r.dll == "steam_api64" { "steam_api64" } else { r.dll });
+                let m = module(if r.dll == "steam_api64" {
+                    "steam_api64"
+                } else {
+                    r.dll
+                });
                 let mut p = win::proc(m, r.cname);
                 if p == 0 && r.cname.starts_with("FMOD5_") {
                     p = win::proc(m, &r.cname.replacen("FMOD5_", "FMOD_", 1));
@@ -99,7 +109,11 @@ pub fn register(rt: &Arc<Runtime>, dll_dir: &Path) -> Report {
     for n in 0..slots::N_THUNKS {
         let r = row(n);
         bind(rt, r.name, slots::THUNKS[n]);
-        let lib = if r.dll == "steam_api64" { &mut rep.steam } else { &mut rep.fmod };
+        let lib = if r.dll == "steam_api64" {
+            &mut rep.steam
+        } else {
+            &mut rep.fmod
+        };
         // Steam rows that are implemented here (not a straight export call) count as mapped.
         if procs[n] != 0 || steam::is_native(r.name) {
             lib.mapped += 1;
@@ -127,12 +141,25 @@ pub(crate) struct ArgWalk {
 }
 impl ArgWalk {
     pub fn new() -> Self {
-        ArgWalk { ni: 0, nf: 0, ns: 0 }
+        ArgWalk {
+            ni: 0,
+            nf: 0,
+            ns: 0,
+        }
     }
     pub fn int(&mut self, rt: &Runtime, r: &Regs) -> u64 {
         if self.ni < 6 {
             self.ni += 1;
             r.gpr[ARG_REGS[self.ni - 1]]
+        } else {
+            self.ns += 1;
+            rt.mem.read_u64(r.rsp() + 8 + 8 * (self.ns - 1))
+        }
+    }
+    pub fn double(&mut self, rt: &Runtime, r: &Regs) -> u64 {
+        if self.nf < 8 {
+            self.nf += 1;
+            r.xmm[self.nf - 1][0]
         } else {
             self.ns += 1;
             rt.mem.read_u64(r.rsp() + 8 + 8 * (self.ns - 1))
@@ -246,13 +273,14 @@ fn translate_struct(rt: &Arc<Runtime>, g: u64, kind: StructKind) -> Option<Vec<u
             0
         }
     };
-    let cb = |b: &mut Vec<u8>, off: usize, k: CbKind, put: &mut dyn FnMut(&mut Vec<u8>, usize, u64)| {
-        let t = get(b, off);
-        if t != 0 {
-            let n = native_cb(rt, t, k);
-            put(b, off, n);
-        }
-    };
+    let cb =
+        |b: &mut Vec<u8>, off: usize, k: CbKind, put: &mut dyn FnMut(&mut Vec<u8>, usize, u64)| {
+            let t = get(b, off);
+            if t != 0 {
+                let n = native_cb(rt, t, k);
+                put(b, off, n);
+            }
+        };
     match kind {
         StructKind::ExInfo => {
             for off in [40usize, 80, 88, 184] {
@@ -303,14 +331,21 @@ static CBS: Mutex<Vec<CbSlot>> = Mutex::new(Vec::new());
 /// Native (Win64) function pointer that calls guest function `target`; 0 when the pool is full.
 pub(crate) fn native_cb(rt: &Arc<Runtime>, target: u64, kind: CbKind) -> u64 {
     let mut v = CBS.lock().unwrap();
-    if let Some(i) = v.iter().position(|s| Arc::ptr_eq(&s.rt, rt) && s.target == target && s.kind == kind) {
+    if let Some(i) = v
+        .iter()
+        .position(|s| Arc::ptr_eq(&s.rt, rt) && s.target == target && s.kind == kind)
+    {
         return slots::CB_SLOTS[i] as usize as u64;
     }
     if v.len() >= slots::N_CB {
         rt.log("bridge: native callback pool full");
         return 0;
     }
-    v.push(CbSlot { rt: rt.clone(), target, kind });
+    v.push(CbSlot {
+        rt: rt.clone(),
+        target,
+        kind,
+    });
     slots::CB_SLOTS[v.len() - 1] as usize as u64
 }
 
@@ -335,17 +370,27 @@ pub(crate) fn call_guest(rt: &Arc<Runtime>, target: u64, args: &[u64]) -> u64 {
     ret
 }
 
-pub(crate) extern "system" fn cb_entry<const K: usize>(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+pub(crate) extern "system" fn cb_entry<const K: usize>(
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+    e: u64,
+) -> u64 {
     let (rt, target, kind) = {
         let v = CBS.lock().unwrap();
         let s = &v[K];
         (s.rt.clone(), s.target, s.kind)
     };
-    let wr = |p: u64, data: &[u8]| unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), p as *mut u8, data.len()) };
+    let wr = |p: u64, data: &[u8]| unsafe {
+        std::ptr::copy_nonoverlapping(data.as_ptr(), p as *mut u8, data.len())
+    };
     match kind {
         CbKind::Plain => call_guest(&rt, target, &[a, b, c, d, e]),
         CbKind::FileOpen => {
-            let name = unsafe { std::ffi::CStr::from_ptr(a as *const _) }.to_bytes_with_nul().to_vec();
+            let name = unsafe { std::ffi::CStr::from_ptr(a as *const _) }
+                .to_bytes_with_nul()
+                .to_vec();
             let gname = rt.heap_alloc(name.len() as u64, 16);
             let gtmp = rt.heap_alloc(16, 16);
             rt.mem.write(gname, &name);

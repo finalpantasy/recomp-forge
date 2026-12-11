@@ -5,7 +5,6 @@
 use crate::pool::{self, float_sig, to_host};
 use crate::x11;
 use recomp_rt_linux::{HostFn, Regs, Runtime};
-use std::ffi::CString;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -72,43 +71,50 @@ fn vk_get_proc_addr(rt: &Arc<Runtime>, r: &mut Regs) {
     r.set_ret(if ok { rt.import_addr(&name) } else { 0 });
 }
 
-fn read_cstr_array(rt: &Runtime, arr: u64, n: u32, remap: bool) -> Vec<CString> {
-    (0..n as u64)
-        .map(|i| {
-            let s = cstring(rt, rt.mem.read_u64(arr + 8 * i));
-            let s = if remap && s == "VK_KHR_xlib_surface" { "VK_KHR_win32_surface".to_string() } else { s };
-            CString::new(s).unwrap_or_default()
-        })
-        .collect()
-}
-
-/// `VkInstanceCreateInfo` is 64 bytes in both ABIs; only the two string arrays need rebuilding.
+/// `vkCreateInstance`: the whole `VkInstanceCreateInfo` (pNext chain, application info, layer and
+/// extension names, debug callbacks) is rebuilt with host pointers; `pAllocator` is translated.
 fn vk_create_instance(rt: &Arc<Runtime>, r: &mut Regs) {
-    let (info, out) = (r.arg(0), r.arg(2));
-    let Some(mut b) = rt.mem.read_vec(info, 64) else { return ret(r, -3) };
-    let u32at = |b: &Vec<u8>, o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
-    let u64at = |b: &Vec<u8>, o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
-    let (nl, layers, ne, exts) = (u32at(&b, 32), u64at(&b, 40), u32at(&b, 48), u64at(&b, 56));
-    let layer_s = read_cstr_array(rt, layers, nl, false);
-    let ext_s = read_cstr_array(rt, exts, ne, true);
-    let lp: Vec<*const i8> = layer_s.iter().map(|c| c.as_ptr()).collect();
-    let ep: Vec<*const i8> = ext_s.iter().map(|c| c.as_ptr()).collect();
-    let app = to_host(rt, u64at(&b, 24));
-    b[24..32].copy_from_slice(&app.to_le_bytes());
-    b[40..48].copy_from_slice(&(lp.as_ptr() as u64).to_le_bytes());
-    b[56..64].copy_from_slice(&(ep.as_ptr() as u64).to_le_bytes());
+    let (info, alloc, out) = (r.arg(0), r.arg(1), r.arg(2));
+    let mut x = crate::vkxlate::Xlate::new(rt, true);
+    let host_info = x.structure(info);
+    if host_info == 0 {
+        return ret(r, -3);
+    }
     let p = real_proc(0, "vkCreateInstance");
     if p == 0 {
         return ret(r, VK_ERROR_INCOMPATIBLE_DRIVER);
     }
-    let f: unsafe extern "system" fn(*const u8, usize, *mut usize) -> i32 = unsafe { std::mem::transmute(p) };
+    let _g = crate::cb::enter(rt, r);
+    let f: unsafe extern "system" fn(u64, u64, *mut usize) -> i32 = unsafe { std::mem::transmute(p) };
     let mut inst = 0usize;
-    let res = unsafe { f(b.as_ptr(), 0, &mut inst) };
+    let res = unsafe { f(host_info, crate::cb::vk_allocator(rt, alloc), &mut inst) };
     if res == 0 {
         INSTANCE.store(inst, Ordering::Relaxed);
         rt.mem.write_u64(out, inst as u64);
     }
+    drop(x);
     ret(r, res);
+}
+
+/// Pool-thunk commands that carry nested guest pointers: `vkCreateDevice` and the debug messenger
+/// creators translate their create-info, and every command with a `pAllocator` gets a host one.
+pub fn special(rt: &Arc<Runtime>, r: &mut Regs, name: &str, target: usize) -> bool {
+    let (info, alloc) = (crate::vkxlate::info_arg(name), crate::vkxlate::allocator_arg(name));
+    if info.is_none() && alloc.is_none() {
+        return false;
+    }
+    let mut a = pool::read_args(rt, r, "");
+    let mut x = crate::vkxlate::Xlate::new(rt, false);
+    if let Some(i) = info {
+        a[i] = x.structure(r.arg(i));
+    }
+    if let Some(i) = alloc {
+        a[i] = crate::cb::vk_allocator(rt, r.arg(i));
+    }
+    let ret = unsafe { pool::call_win64(target, &a, false) };
+    drop(x);
+    r.set_ret(ret);
+    true
 }
 
 fn vk_enum_instance_exts(rt: &Arc<Runtime>, r: &mut Regs) {
