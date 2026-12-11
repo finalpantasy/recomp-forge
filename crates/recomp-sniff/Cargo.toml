@@ -1,0 +1,28 @@
+[package]
+name = "recomp-sniff"
+description = "Format sniffer for unknown game data files: magics, entropy, strings, offset tables, record structs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "recomp_sniff"
+
+[[bin]]
+name = "recomp-sniff"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+memmap2 = "0.9"
+toml = "0.8"
+encoding_rs = "0.8"
+
+[dev-dependencies]
+flate2 = "1"
