@@ -16,10 +16,11 @@
 //! cannot do this (guest memory is a `uint8_t *`, so clang must assume every guest store may
 //! alias the register file).
 
+pub mod aot;
 pub mod hot;
 pub mod oracle;
 
-use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::types::{F32, F64, I16, I32, I64, I8};
 use cranelift_codegen::ir::{
     AbiParam, Function, InstBuilder, MemFlagsData, Signature, Type, UserFuncName, Value,
@@ -46,6 +47,14 @@ pub struct Options {
     pub promote: bool,
     /// Lower x86 SSE scalar add/sub/mul/div straight to host instructions (else a helper call).
     pub native_fp: bool,
+    /// Native mode: bounds-check guest memory like the difftest copy of `rf_host`: an access
+    /// outside `[guest_base, guest_base + size - 64]` calls `rf_oob_abort()`.
+    pub checked_mem: bool,
+    /// Native mode, oracle builds only: when both operands of a native SSE add/sub/mul/div
+    /// are NaN, take the `rfc_fpop_*` helper result instead of the host's. Unicorn (QEMU 5)
+    /// applies the x87 NaN pick to SSE; the difftest helpers are built with
+    /// `-DRF_X86_X87_NAN=1` to match it. Shipped builds keep the hardware rule.
+    pub oracle_nan: bool,
 }
 
 /// A Cranelift ISA for the host. `opt` is `none`, `speed` or `speed_and_size`.
@@ -404,6 +413,39 @@ impl Translator {
         } else {
             None
         };
+        let chk = if mode == Mode::Native && self.opts.checked_mem {
+            let base = b.ins().load(I64, rf, mp, 0);
+            let gb = b.ins().load(I64, rf, mp, 8);
+            let sz = b.ins().load(I64, rf, mp, 16);
+            let lim = b.ins().iadd_imm_s(sz, -64);
+            Some((base, gb, lim))
+        } else {
+            None
+        };
+        macro_rules! host {
+            ($a:expr) => {{
+                let a: Value = $a;
+                match chk {
+                    None => b.ins().iadd(a, delta.expect("delta")),
+                    Some((base, gb, lim)) => {
+                        let o = b.ins().isub(a, gb);
+                        let hv = b.ins().iadd(base, o);
+                        let bad = b.ins().icmp(IntCC::UnsignedGreaterThan, o, lim);
+                        let cold = b.create_block();
+                        let cont = b.create_block();
+                        b.append_block_param(cont, I64);
+                        b.ins().brif(bad, cold, &[], cont, &[hv.into()]);
+                        b.switch_to_block(cold);
+                        b.set_cold_block(cold);
+                        let fr = fref!(hk!("rf_oob_abort", [], None));
+                        b.ins().call(fr, &[]);
+                        b.ins().jump(cont, &[base.into()]);
+                        b.switch_to_block(cont);
+                        b.block_params(cont)[0]
+                    }
+                }
+            }};
+        }
         pr = plan.entry;
         reload!();
         b.ins().jump(blocks[&f.entry], &[]);
@@ -538,7 +580,7 @@ impl Translator {
                         let a = v!(addr);
                         let raw = match mode {
                             Mode::Native => {
-                                let h = b.ins().iadd(a, delta.expect("delta"));
+                                let h = host!(a);
                                 let ty = int_ty(size);
                                 let x = b.ins().load(ty, gf, h, 0);
                                 if ty == I64 {
@@ -567,7 +609,7 @@ impl Translator {
                         let (a, x) = (v!(addr), v!(v));
                         match mode {
                             Mode::Native => {
-                                let h = b.ins().iadd(a, delta.expect("delta"));
+                                let h = host!(a);
                                 let ty = int_ty(size);
                                 let x = if ty == I64 { x } else { b.ins().ireduce(ty, x) };
                                 b.ins().store(gf, x, h, 0);
@@ -631,7 +673,28 @@ impl Translator {
                         let (x, y, z) = (v!(a), v!(bb), v!(c));
                         let r = if self.opts.native_fp && fp_native_op(op, ty) {
                             st.fp_native += 1;
-                            fp_native(&mut b, op, ty, x, y)
+                            let r = fp_native(&mut b, op, ty, x, y);
+                            if self.opts.oracle_nan && mode == Mode::Native {
+                                let both = both_nan(&mut b, ty, x, y);
+                                let cold = b.create_block();
+                                let cont = b.create_block();
+                                b.append_block_param(cont, I64);
+                                b.ins().brif(both, cold, &[], cont, &[r.into()]);
+                                b.switch_to_block(cold);
+                                b.set_cold_block(cold);
+                                let fr = match ty {
+                                    FTy::S => fref!(hk!("rfc_fpop_s", [I32, I64, I64, I64], Some(I64))),
+                                    _ => fref!(hk!("rfc_fpop_d", [I32, I64, I64, I64], Some(I64))),
+                                };
+                                let code = b.ins().iconst(I32, op.code() as i64);
+                                let cl = b.ins().call(fr, &[code, x, y, z]);
+                                let h = b.inst_results(cl)[0];
+                                b.ins().jump(cont, &[h.into()]);
+                                b.switch_to_block(cont);
+                                b.block_params(cont)[0]
+                            } else {
+                                r
+                            }
                         } else {
                             st.fp_helper += 1;
                             match mode {
@@ -868,6 +931,21 @@ fn ext(b: &mut FunctionBuilder, x: Value, bits: u8, signed: bool) -> Value {
             b.ins().sshr_imm_s(y, s)
         }
     }
+}
+
+/// 1 when both scalar operands (low 32 or 64 bits) are NaN.
+fn both_nan(b: &mut FunctionBuilder, ty: FTy, x: Value, y: Value) -> Value {
+    let (ity, fty) = match ty {
+        FTy::S => (I32, F32),
+        _ => (I64, F64),
+    };
+    let mut nan = |v: Value| {
+        let v = if ity == I32 { b.ins().ireduce(I32, v) } else { v };
+        let f = b.ins().bitcast(fty, MemFlagsData::new(), v);
+        b.ins().fcmp(FloatCC::Unordered, f, f)
+    };
+    let (nx, ny) = (nan(x), nan(y));
+    b.ins().band(nx, ny)
 }
 
 fn fp_native(b: &mut FunctionBuilder, op: FpOp, ty: FTy, x: Value, y: Value) -> Value {

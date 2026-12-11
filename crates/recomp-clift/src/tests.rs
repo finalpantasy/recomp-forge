@@ -405,3 +405,50 @@ fn promotion_plan_skips_clean_and_dead_registers() {
     assert_eq!(p.reload[&(0, 1)], 0b010);
     assert_eq!(p.term_flush[&0], 0b100);
 }
+
+#[test]
+fn native_sse_scalar_ops_match_eval_fp_on_nans() {
+    let vals_s: [u64; 8] = [0xffff_ffff, 0xffff_f8ff, 0x7f80_0001, 0xffc0_0000, 0x7fc1_2345, 0x3f80_0000, 0xff80_0000, 0x7f80_0000];
+    let vals_d: [u64; 6] = [u64::MAX, 0xfff8_0000_0000_00ff, 0x7ff0_0000_0000_0001, 0x7ff8_1234_0000_0000, 0x3ff0_0000_0000_0000, 0xfff0_0000_0000_0000];
+    let mut bad = vec![];
+    for (ty, vals) in [(FTy::S, &vals_s[..]), (FTy::D, &vals_d[..])] {
+        for op in [FpOp::XAdd, FpOp::XSub, FpOp::XMul, FpOp::XDiv] {
+            let f = Func {
+                entry_addr: 0,
+                name: "fp".into(),
+                entry: 0,
+                blocks: BTreeMap::from([(0, Block {
+                    addr: 0,
+                    synthetic: false,
+                    insts: vec![
+                        Inst { addr: 0, op: Op::ReadReg { dst: 0, reg: 1 } },
+                        Inst { addr: 0, op: Op::ReadReg { dst: 1, reg: 2 } },
+                        Inst { addr: 0, op: Op::Fp { dst: 2, op, ty, a: Val::T(0), b: Val::T(1), c: Val::C(0) } },
+                        Inst { addr: 0, op: Op::WriteReg { reg: 0, v: Val::T(2) } },
+                    ],
+                    term: Term::Return,
+                    term_addr: 0,
+                })]),
+                next_temp: 3,
+                asm: BTreeMap::new(),
+            };
+            for opt in ["none", "speed"] {
+                let mut jit = OracleJit::new(opt, true);
+                let c = jit.compile(&f).unwrap();
+                for &a in vals {
+                    for &b in vals {
+                        let mut st = State { r: [0; NUM_REGS] };
+                        st.r[1] = a;
+                        st.r[2] = b;
+                        let (got, _, _) = jit.run(&c, &st, recomp_lift::interp::Mem::new(1));
+                        let want = eval_fp(op, ty, a, b, 0);
+                        if got.r[0] != want {
+                            bad.push(format!("{opt} {op:?} {ty:?} {a:#x} {b:#x}: jit {:#x} want {want:#x}", got.r[0]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} mismatches, first: {:?}", bad.len(), &bad[..bad.len().min(6)]);
+}
