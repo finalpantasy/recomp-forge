@@ -786,7 +786,7 @@ impl Xb {
                 let r = self.and(r, mask(bits));
                 self.write(d, r);
             }
-            M::Fld | M::Fld1 | M::Fldz | M::Fst | M::Fstp | M::Fxch | M::Fnstsw | M::Fstsw
+            M::Fninit | M::Finit | M::Fnclex | M::Fclex | M::Fld | M::Fld1 | M::Fldz | M::Fst | M::Fstp | M::Fxch | M::Fnstsw | M::Fstsw
             | M::Fprem | M::Fucomip | M::Fcomip | M::Fucomi | M::Fcomi | M::Fistp | M::Fisttp
             | M::Fadd | M::Faddp | M::Fmul | M::Fmulp | M::Fsub | M::Fsubp | M::Fsubr | M::Fsubrp
             | M::Fdiv | M::Fdivp | M::Fdivr | M::Fdivrp | M::Fiadd | M::Fimul | M::Fisub | M::Fisubr

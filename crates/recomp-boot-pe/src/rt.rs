@@ -53,6 +53,16 @@ pub struct Th {
     pub lift_lo: u64,
     pub lift_hi: u64,
     pub lift_sp: u64,
+    /// the innermost host call in progress (its record on the lift stack); the asm links and unlinks it
+    pub hc: u64,
+    /// set by eh.rs for `rfp_land_run`: the register file, the entry to run and where to resume
+    pub land_regs: u64,
+    pub land_pad: u64,
+    pub land_ret: u64,
+    pub tls_done: u64,
+    pub tls_old: u64,
+    pub tls_new: u64,
+    pub depth: u64,
 }
 
 pub const LIFT_STACK: usize = 64 << 20;
@@ -71,51 +81,194 @@ std::arch::global_asm!(
     "mov rsp, rbp",
     "pop rbp",
     "ret",
-    // rfp_host_call(regs, target, th): call a host function on the guest stack.
+    // rfp_host_call(regs, target, th): call a host function with the guest registers loaded.
+    // The host function runs on the guest stack in a frame BELOW the guest frame, laid out so the
+    // OS unwinder (see eh.rs, which registers unwind data for this function) sees the guest call
+    // site as its caller:
+    //   guest rsp -> [return address into guest code]   (left untouched)
+    //   rsp-64    -> 8 saved callee-saved registers (guest values)
+    //   rsp-72    -> pad; rsp-232 -> xmm6-15 (guest values); rsp-240 -> pointer to the C record
+    //   rsp-488.. -> copy of the guest shadow space and stack arguments (31 qwords)
+    //   rsp-496   -> return address into this function
+    // The C record (on the lift stack) holds the C-side callee-saved registers and xmm6-15.
     ".globl rfp_host_call",
     "rfp_host_call:",
+    ".seh_proc rfp_host_call",
+    ".seh_pushreg rbp",
+    ".seh_pushreg rbx",
+    ".seh_pushreg rsi",
+    ".seh_pushreg rdi",
+    ".seh_pushreg r12",
+    ".seh_pushreg r13",
+    ".seh_pushreg r14",
+    ".seh_pushreg r15",
+    ".seh_stackalloc 424",
+    ".seh_savexmm xmm6, 256",
+    ".seh_savexmm xmm7, 272",
+    ".seh_savexmm xmm8, 288",
+    ".seh_savexmm xmm9, 304",
+    ".seh_savexmm xmm10, 320",
+    ".seh_savexmm xmm11, 336",
+    ".seh_savexmm xmm12, 352",
+    ".seh_savexmm xmm13, 368",
+    ".seh_savexmm xmm14, 384",
+    ".seh_savexmm xmm15, 400",
+    ".seh_endprologue",
     "push rbp",
     "push rbx",
+    "push rsi",
+    "push rdi",
     "push r12",
     "push r13",
     "push r14",
-    "sub rsp, 8",
-    "mov rbx, rcx",
-    "mov r12, rdx",
-    "mov r13, r8",
-    "mov rax, [r13 + 16]",
+    "push r15",
+    "sub rsp, 208",
+    "movdqu [rsp + 48], xmm6",
+    "movdqu [rsp + 64], xmm7",
+    "movdqu [rsp + 80], xmm8",
+    "movdqu [rsp + 96], xmm9",
+    "movdqu [rsp + 112], xmm10",
+    "movdqu [rsp + 128], xmm11",
+    "movdqu [rsp + 144], xmm12",
+    "movdqu [rsp + 160], xmm13",
+    "movdqu [rsp + 176], xmm14",
+    "movdqu [rsp + 192], xmm15",
+    "mov rax, [r8 + 16]",
     "mov [rsp], rax",
+    "mov rax, [r8 + 24]",
+    "mov [rsp + 8], rax",
+    "mov [rsp + 16], rcx",
+    "mov [rsp + 24], r8",
+    "lea rax, [rsp + 272]",
+    "mov [rsp + 32], rax",
     "lea rax, [rsp - 128]",
     "and rax, -16",
-    "mov [r13 + 16], rax",
-    "mov rbp, rsp",
+    "mov [r8 + 16], rax",
+    "mov [r8 + 24], rsp",
+    "mov r10, rsp",
+    "mov r11, rdx",
+    "mov rbx, rcx",
     "mov rax, [rbx + 32]",
-    "mov r14, [rax]",
-    "lea rsp, [rax + 8]",
-    "mov rcx, [rbx + 8]",
-    "mov rdx, [rbx + 16]",
+    "lea rdi, [rax - 488]",
+    "lea rsi, [rax + 8]",
+    "mov rcx, 31",
+    "rep movsq",
+    "mov [rax - 240], r10",
+    "mov rcx, [rbx + 120]",
+    "mov [rax - 64], rcx",
+    "mov rcx, [rbx + 112]",
+    "mov [rax - 56], rcx",
+    "mov rcx, [rbx + 104]",
+    "mov [rax - 48], rcx",
+    "mov rcx, [rbx + 96]",
+    "mov [rax - 40], rcx",
+    "mov rcx, [rbx + 56]",
+    "mov [rax - 32], rcx",
+    "mov rcx, [rbx + 48]",
+    "mov [rax - 24], rcx",
+    "mov rcx, [rbx + 24]",
+    "mov [rax - 16], rcx",
+    "mov rcx, [rbx + 40]",
+    "mov [rax - 8], rcx",
+    "movdqu xmm4, [rbx + 240]",
+    "movdqu [rax - 232], xmm4",
+    "movdqu xmm4, [rbx + 256]",
+    "movdqu [rax - 216], xmm4",
+    "movdqu xmm4, [rbx + 272]",
+    "movdqu [rax - 200], xmm4",
+    "movdqu xmm4, [rbx + 288]",
+    "movdqu [rax - 184], xmm4",
+    "movdqu xmm4, [rbx + 304]",
+    "movdqu [rax - 168], xmm4",
+    "movdqu xmm4, [rbx + 320]",
+    "movdqu [rax - 152], xmm4",
+    "movdqu xmm4, [rbx + 336]",
+    "movdqu [rax - 136], xmm4",
+    "movdqu xmm4, [rbx + 352]",
+    "movdqu [rax - 120], xmm4",
+    "movdqu xmm4, [rbx + 368]",
+    "movdqu [rax - 104], xmm4",
+    "movdqu xmm4, [rbx + 384]",
+    "movdqu [rax - 88], xmm4",
+    "lea rsp, [rax - 488]",
+    "movdqu xmm6, [rbx + 240]",
+    "movdqu xmm7, [rbx + 256]",
+    "movdqu xmm8, [rbx + 272]",
+    "movdqu xmm9, [rbx + 288]",
+    "movdqu xmm10, [rbx + 304]",
+    "movdqu xmm11, [rbx + 320]",
+    "movdqu xmm12, [rbx + 336]",
+    "movdqu xmm13, [rbx + 352]",
+    "movdqu xmm14, [rbx + 368]",
+    "movdqu xmm15, [rbx + 384]",
     "mov r8, [rbx + 64]",
     "mov r9, [rbx + 72]",
+    "mov rcx, [rbx + 8]",
+    "mov rdx, [rbx + 16]",
     "movdqu xmm0, [rbx + 144]",
     "movdqu xmm1, [rbx + 160]",
     "movdqu xmm2, [rbx + 176]",
     "movdqu xmm3, [rbx + 192]",
+    "mov rbp, [rbx + 40]",
+    "mov rsi, [rbx + 48]",
+    "mov rdi, [rbx + 56]",
+    "mov r12, [rbx + 96]",
+    "mov r13, [rbx + 104]",
+    "mov r14, [rbx + 112]",
+    "mov r15, [rbx + 120]",
     "mov rax, [rbx]",
-    "call r12",
-    "mov [rbx], rax",
-    "movdqu [rbx + 144], xmm0",
-    "mov rcx, [rbx + 32]",
-    "mov [rcx], r14",
-    "mov rsp, rbp",
+    "mov rbx, [rbx + 24]",
+    "call r11",
+    ".globl rfp_host_call_ret",
+    "rfp_host_call_ret:",
+    "mov r10, [rsp + 248]",
+    "mov r11, [r10 + 16]",
+    "mov [r11], rax",
+    "movdqu [r11 + 144], xmm0",
+    "mov rsp, r10",
+    "movdqu xmm6, [rsp + 48]",
+    "movdqu xmm7, [rsp + 64]",
+    "movdqu xmm8, [rsp + 80]",
+    "movdqu xmm9, [rsp + 96]",
+    "movdqu xmm10, [rsp + 112]",
+    "movdqu xmm11, [rsp + 128]",
+    "movdqu xmm12, [rsp + 144]",
+    "movdqu xmm13, [rsp + 160]",
+    "movdqu xmm14, [rsp + 176]",
+    "movdqu xmm15, [rsp + 192]",
+    "mov r8, [rsp + 24]",
     "mov rax, [rsp]",
-    "mov [r13 + 16], rax",
-    "add rsp, 8",
+    "mov [r8 + 16], rax",
+    "mov rax, [rsp + 8]",
+    "mov [r8 + 24], rax",
+    "add rsp, 208",
+    "pop r15",
     "pop r14",
     "pop r13",
     "pop r12",
+    "pop rdi",
+    "pop rsi",
     "pop rbx",
     "pop rbp",
     "ret",
+    ".seh_endproc",
+    ".globl rfp_host_call_end",
+    "rfp_host_call_end:",
+    // rfp_land: eh.rs jumps here with rsp at the return-address slot of the C call to the guest function being left
+    // (the slot still holds that call's return address) and its unwound callee-saved registers: run the landing
+    // function in the leaver's place, then return to its caller.
+    ".globl rfp_land",
+    "rfp_land:",
+    ".seh_proc rfp_land",
+    "sub rsp, 40",
+    ".seh_stackalloc 40",
+    ".seh_endprologue",
+    "call rfp_land_run",
+    "add rsp, 40",
+    "ret",
+    ".seh_endproc",
+    ".globl rfp_land_end",
+    "rfp_land_end:",
     // rfp_cb_entry: host code called a guest function pointer; r11 = guest address, rsp = E.
     ".globl rfp_cb_entry",
     "rfp_cb_entry:",
@@ -217,7 +370,7 @@ pub extern "C" fn rfp_th() -> *mut Th {
                 crate::stop("cannot allocate a lift stack", 97);
             }
             let hi = p + LIFT_STACK as u64;
-            t.set(Box::into_raw(Box::new(Th { lift_lo: p, lift_hi: hi, lift_sp: hi - 64 })));
+            t.set(Box::into_raw(Box::new(Th { lift_lo: p, lift_hi: hi, lift_sp: hi - 64, hc: 0, land_regs: 0, land_pad: 0, land_ret: 0, tls_done: 0, tls_old: 0, tls_new: 0, depth: 0 })));
         }
         t.get()
     })
@@ -227,6 +380,7 @@ pub extern "C" fn rfp_th() -> *mut Th {
 #[no_mangle]
 pub extern "C" fn rfp_cb(r: *mut CRegs) {
     let c = unsafe { &mut *r };
+    crate::thread_enter(c.gpr[RSP], 2);
     c.rflags = 0x202;
     c.mxcsr = 0x1f80;
     c.x87 = [0; 8];
@@ -235,4 +389,17 @@ pub extern "C" fn rfp_cb(r: *mut CRegs) {
     c.ymmh = [[0; 2]; 16];
     let target = c.rip;
     crate::run_guest(r, target, "host callback");
+    crate::thread_leave(false);
+}
+
+extern "C" {
+    pub fn rfp_land();
+}
+
+/// Called by `rfp_land` on the unwound C frame: run the landing function, return the C address to resume.
+#[no_mangle]
+pub extern "C" fn rfp_land_run() {
+    let th = unsafe { &*rfp_th() };
+    let (regs, pad) = (th.land_regs, th.land_pad);
+    crate::run_guest(regs as *mut CRegs, pad, "exception landing");
 }

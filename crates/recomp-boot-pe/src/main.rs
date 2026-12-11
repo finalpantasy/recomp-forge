@@ -8,6 +8,12 @@
 //! start routines, atexit and `_initterm` tables, timer and enum callbacks) is callable natively.
 //! A few imports are overridden because the guest must see itself as the process: command line and
 //! argv, module handle and file name, GetProcAddress, VirtualProtect on code, and exits (logged).
+//!
+//! Also: static TLS and TLS callbacks (a slot above the host's own, per thread, `thread_enter`), and exceptions
+//! (`eh.rs`): the OS unwinder walks the guest's real stack with its `.pdata`, so C++ throw/catch (guest or host
+//! libunwind), `__try/__except/__finally` and setjmp/longjmp work; `recomp-boot-pe pads` prints the cfg manifest
+//! lines the lifter needs for the code those mechanisms jump into.
+mod eh;
 mod pe;
 mod rt;
 mod shot;
@@ -57,6 +63,15 @@ enum Cmd {
         /// Guest arguments after argv[0]
         #[arg(last = true)]
         guest_args: Vec<String>,
+    },
+    /// Print cfg manifest lines for the code the exception tables enter in the middle of functions
+    /// (landing pads, setjmp return points, filter and termination funclets).
+    Pads {
+        exe: PathBuf,
+        /// A Program JSON from recomp-cfg run on the same exe: also print the return address of every call to a
+        /// no-return function (code that is only reached when an exception is caught there must be a function entry)
+        #[arg(long)]
+        program: Option<PathBuf>,
     },
     /// Run an exe natively and capture its main window (the comparison picture).
     ShotNative {
@@ -137,6 +152,8 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 static STOP_ALL: AtomicBool = AtomicBool::new(false);
 /// RECOMP_PE_TRACE_ARGS=1: log every host call with its first four arguments and result.
 static TRACE_ARGS: AtomicBool = AtomicBool::new(false);
+/// RECOMP_PE_LOG_EXC=1: log every exception the process raises (first chance)
+static LOG_EXC: AtomicBool = AtomicBool::new(false);
 
 fn g() -> &'static Globals {
     G.get().expect("globals")
@@ -220,6 +237,14 @@ extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64) {
     note(&name, ret);
     snap(c);
     SNAP[16].store(ret, Ordering::Relaxed);
+    match name.rsplit('!').next().unwrap_or("") {
+        "setjmp" | "_setjmp" | "_setjmpex" | "__intrinsic_setjmp" | "__intrinsic_setjmpex" => {
+            jmp_save(c);
+            return;
+        }
+        "longjmp" | "_longjmp" | "longjmpex" => jmp_restore(r),
+        _ => {}
+    }
     let trace = TRACE_ARGS.load(Ordering::Relaxed);
     let args = (c.gpr[1], c.gpr[2], c.gpr[8], c.gpr[9]);
     unsafe { rt::rfp_host_call(r, target, rt::rfp_th()) };
@@ -231,21 +256,6 @@ extern "C" fn hook_dispatch(r: *mut CRegs, m: *mut CMem, target: u64) {
 
 extern "C" fn hook_unhandled(r: *mut CRegs, addr: u64, word: u32) {
     let c = unsafe { &mut *r };
-    // x87 control instructions the lifter leaves out (the CRT's _fpreset runs fninit); the
-    // lifted code continues at the next instruction when this returns
-    match word & 0xffff {
-        0xe3db => {
-            c.x87_top = 0;
-            c.x87_sw = 0;
-            c.x87 = [0; 8];
-            return;
-        }
-        0xe2db => {
-            c.x87_sw &= !0x80ff;
-            return;
-        }
-        _ => {}
-    }
     let rsp = c.gpr[RSP];
     stop(&format!("unhandled instruction at {addr:#x} (word {word:#010x}), rsp {rsp:#x}"), 98);
 }
@@ -257,6 +267,28 @@ extern "system" fn veh(p: *mut [usize; 2]) -> i32 {
         let code = *(rec as *const u32);
         let addr = *(rec.add(16) as *const u64);
         let Some(g) = G.get() else { return 0 };
+        if LOG_EXC.load(Ordering::Relaxed) {
+            let _ = writeln!(g.log.lock().unwrap(), "exception {code:#x} at {addr:#x} ({}) rsp {:#x}", module_of(addr), *(ctx.add(0x98) as *const u64));
+            if code == 0x2047_4343 {
+                let c = (*(ctx as *const eh::Context)).clone();
+                let _ = writeln!(g.log.lock().unwrap(), "chain:{}", eh::debug_chain(&c));
+            }
+        }
+        if code == 0x8000_0003 {
+            if let Some(e) = eh::state() {
+                if e.pads.contains(&addr) {
+                    let c = &mut *(ctx as *mut eh::Context);
+                    c.set_rip(addr);
+                    match eh::land(c, addr, None) {
+                        Ok(out) => {
+                            *c = out;
+                            return -1;
+                        }
+                        Err(why) => stop(&format!("exception landing at {addr:#x}: {why}"), 97),
+                    }
+                }
+            }
+        }
         if code == 0x8000_0003 && g.int3.contains(&addr) {
             // a short guest function's entry (int3): enter it like a patched one
             *(ctx.add(0xD0) as *mut u64) = addr;
@@ -592,16 +624,7 @@ fn run(exe: &Path, lib: &Path, log: &Path, seconds: u64, shot: Option<(PathBuf, 
     }
     let exec: Vec<(u64, u64)> = pe.sections.iter().filter(|s| s.exec()).map(|s| (base + s.rva as u64, base + s.rva as u64 + s.vsize.max(s.raw_size) as u64)).collect();
     let mut notes = Vec::new();
-    if pe.dirs[9].0 != 0 {
-        let o = pe.off(pe.dirs[9].0).context("TLS directory")?;
-        let start = u64::from_le_bytes(file[o..o + 8].try_into()?);
-        let end = u64::from_le_bytes(file[o + 8..o + 16].try_into()?);
-        let cbs = u64::from_le_bytes(file[o + 24..o + 32].try_into()?);
-        let has_cb = cbs != 0 && read_u64(cbs).unwrap_or(0) != 0;
-        if end > start || has_cb {
-            notes.push(format!("TLS directory: {} bytes of template, callbacks {} (static TLS and TLS callbacks are not run yet)", end - start, has_cb));
-        }
-    }
+    notes.extend(tls_init(&pe, base)?);
 
     // 2. the lifted DLL and its hooks
     let lib_w = wide(&lib.display().to_string());
@@ -621,6 +644,8 @@ fn run(exe: &Path, lib: &Path, log: &Path, seconds: u64, shot: Option<(PathBuf, 
     let table = sym("rf_dispatch_table")? as *const [u64; 2];
     let count = unsafe { *(sym("rf_dispatch_count")? as *const u64) } as usize;
     let funcs: Vec<u64> = (0..count).map(|i| unsafe { (*table.add(i))[0] }).collect();
+    let cfns: Vec<(u64, u64)> = (0..count).map(|i| unsafe { ((*table.add(i))[1], (*table.add(i))[0]) }).collect();
+    let pads = pe.pads()?;
 
     // 3. bind the import table
     if let Some(d) = exe.parent() {
@@ -674,7 +699,21 @@ fn run(exe: &Path, lib: &Path, log: &Path, seconds: u64, shot: Option<(PathBuf, 
     }
     let mut int3 = HashSet::new();
     let mut patched = 0;
+    let pad_set: HashSet<u64> = pads.landing.keys().copied().collect();
+    let mut landing_pads = HashSet::new();
+    for &a in &pad_set {
+        if exec.iter().any(|&(s, e)| a >= s && a < e) {
+            unsafe { *(a as *mut u8) = 0xCC };
+            landing_pads.insert(a);
+            if !funcs.contains(&a) {
+                notes.push(format!("landing pad {a:#x} is not a lifted function (add `function {a:#x}` to the cfg manifest: recomp-boot-pe pads prints them)"));
+            }
+        }
+    }
     for (i, &f) in funcs.iter().enumerate() {
+        if landing_pads.contains(&f) {
+            continue;
+        }
         let Some(&(_, sec_end)) = exec.iter().find(|&&(s, e)| f >= s && f < e) else { continue };
         let next = funcs.get(i + 1).copied().unwrap_or(u64::MAX).min(sec_end);
         let t = unsafe { thunks.add(i * 32) };
@@ -731,8 +770,11 @@ fn run(exe: &Path, lib: &Path, log: &Path, seconds: u64, shot: Option<(PathBuf, 
         })
         .is_ok();
     assert!(ok);
+    unsafe { eh::register_tables((pe.dirs[3].0 != 0).then(|| (base + pe.dirs[3].0 as u64, pe.dirs[3].1 / 12)), base) };
+    eh::init(g().exec.clone(), landing_pads, cfns);
     set_hooks(hook_dispatch, hook_unhandled);
     TRACE_ARGS.store(std::env::var_os("RECOMP_PE_TRACE_ARGS").is_some(), Ordering::Relaxed);
+    LOG_EXC.store(std::env::var_os("RECOMP_PE_LOG_EXC").is_some(), Ordering::Relaxed);
     STOP_ALL.store(std::env::var_os("RECOMP_PE_STOP_ALL").is_some(), Ordering::Relaxed);
     unsafe { SetUnhandledExceptionFilter(top_filter as *const () as usize) };
     unsafe { AddVectoredExceptionHandler(1, veh) };
@@ -807,6 +849,7 @@ fn guest_main(entry: u64) {
     unsafe { std::arch::asm!("mov {}, gs:[0x60]", out(reg) peb) };
     c.gpr[1] = peb;
     let th = rt::rfp_th();
+    thread_enter(rsp, 1);
     let mut job = Job { r: &mut c, target: entry };
     unsafe { rt::rfp_call_on((*th).lift_sp, run_job, &mut job as *mut Job as *mut c_void) };
     let code = c.gpr[RAX] as u32;
@@ -834,6 +877,35 @@ fn main() -> Result<()> {
         Cmd::Run { exe, lib, log, seconds, shot, shot_after, exit_after_shot, guest_args } => {
             let log = log.unwrap_or_else(|| lib.parent().unwrap_or(Path::new(".")).join("boot.log"));
             run(&exe, &lib, &log, seconds, shot.map(|p| (p, shot_after, exit_after_shot)), &guest_args)
+        }
+        Cmd::Pads { exe, program } => {
+            let file = std::fs::read(&exe)?;
+            let pe = pe::Pe::parse(&file)?;
+            let p = pe.pads()?;
+            for a in p.landing.keys() {
+                println!("function {a:#x} pad_{a:x}");
+            }
+            for a in &p.funclets {
+                println!("function {a:#x} funclet_{a:x}");
+            }
+            if let Some(pj) = program {
+                let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&pj)?)?;
+                let mut seen = std::collections::BTreeSet::new();
+                for f in v["functions"].as_array().into_iter().flatten() {
+                    for b in f["blocks"].as_array().into_iter().flatten() {
+                        for e in b["edges"].as_array().into_iter().flatten() {
+                            if e["kind"] == "no_return_call" {
+                                if let Some(a) = b["end"].as_str().and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok()) {
+                                    if !p.landing.contains_key(&a) && seen.insert(a) {
+                                        println!("function {a:#x} after_noreturn_{a:x}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
         }
         Cmd::ShotNative { exe, out, after, args } => shot_native(&exe, &out, after, &args),
     }
@@ -878,4 +950,157 @@ fn module_of(a: u64) -> String {
         }
     }
     "unknown module".into()
+}
+
+// ---- setjmp / longjmp --------------------------------------------------------------------
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn RtlCaptureContext(c: *mut eh::Context);
+    fn GetProcessHeap() -> isize;
+    fn HeapAlloc(h: isize, flags: u32, n: usize) -> *mut c_void;
+}
+
+/// jmp_buf: [0] frame, [1] rbx, [2] rbp, [3] rdi, [4] rsi, [5..9) r12-r15, [9] rsp after the call returns,
+/// [10] return address, [11] mxcsr, then xmm6-15 at byte offset 96. 256 bytes in all.
+fn jmp_save(c: &mut CRegs) {
+    let buf = c.gpr[1] as *mut u64;
+    let rsp = c.gpr[RSP];
+    unsafe {
+        let ret = *(rsp as *const u64);
+        let v = [c.gpr[2], c.gpr[3], c.gpr[5], c.gpr[7], c.gpr[6], c.gpr[12], c.gpr[13], c.gpr[14], c.gpr[15], rsp + 8, ret, c.mxcsr];
+        for (i, x) in v.iter().enumerate() {
+            *buf.add(i) = *x;
+        }
+        std::ptr::copy_nonoverlapping(c.xmm[6].as_ptr() as *const u8, (buf as *mut u8).add(96), 160);
+    }
+    c.gpr[RAX] = 0;
+    c.gpr[RSP] += 8;
+}
+
+/// longjmp: continue in the lifted function that starts at the setjmp's return address (see `pe::Pads`), in place of
+/// the guest function that called setjmp. Handlers of the frames in between do not run.
+fn jmp_restore(r: *mut CRegs) -> ! {
+    let c = unsafe { &mut *r };
+    unsafe {
+        let buf = c.gpr[1] as *const u64;
+        let mut val = c.gpr[2] as u32;
+        if val == 0 {
+            val = 1;
+        }
+        let mut ctx = eh::Context::zeroed();
+        let map = [(3usize, 1usize), (5, 2), (7, 3), (6, 4), (12, 5), (13, 6), (14, 7), (15, 8)];
+        for (gi, bi) in map {
+            ctx.set_gpr(gi, *buf.add(bi));
+        }
+        ctx.set_gpr(RAX, val as u64);
+        ctx.set(0x98, *buf.add(9));
+        let pad = *buf.add(10);
+        ctx.set_rip(pad);
+        for i in 6..16 {
+            let mut x = [0u8; 16];
+            std::ptr::copy_nonoverlapping((buf as *const u8).add(96 + 16 * (i - 6)), x.as_mut_ptr(), 16);
+            ctx.set_xmm(i, x);
+        }
+        let mut cur = eh::Context::zeroed();
+        RtlCaptureContext(&mut cur);
+        match eh::land(&ctx, pad, Some((cur, r as u64))) {
+            Ok(out) => eh::restore(&out),
+            Err(why) => stop(&format!("longjmp to {pad:#x}: {why}"), 96),
+        }
+    }
+}
+
+// ---- static TLS and TLS callbacks --------------------------------------------------------
+
+struct Tls {
+    start: u64,
+    end: u64,
+    zero: u64,
+    callbacks: u64,
+    idx: u64,
+    base: u64,
+}
+static TLS: OnceLock<Tls> = OnceLock::new();
+const TLS_SLOT: u64 = 40;
+const TLS_COPY: usize = 32;
+
+/// Read the TLS directory and give the image a slot index above every slot the host already uses.
+fn tls_init(pe: &pe::Pe, base: u64) -> Result<Option<String>> {
+    if pe.dirs[9].0 == 0 {
+        return Ok(None);
+    }
+    let o = pe.off(pe.dirs[9].0).context("TLS directory")?;
+    let q = |i: usize| u64::from_le_bytes(pe.data[o + 8 * i..o + 8 * i + 8].try_into().unwrap());
+    let (start, end, index_addr, callbacks) = (q(0), q(1), q(2), q(3));
+    let zero = u32::from_le_bytes(pe.data[o + 32..o + 36].try_into()?) as u64;
+    // the host's own slots are the first few entries of the thread's ThreadLocalStoragePointer array; the image
+    // gets a slot well above them (the array is replaced by a larger copy in each thread)
+    let idx = TLS_SLOT;
+    if index_addr != 0 {
+        unsafe { *(index_addr as *mut u32) = idx as u32 };
+    }
+    let _ = TLS.set(Tls { start, end, zero, callbacks, idx, base });
+    let cbs = if callbacks != 0 { (0..64).take_while(|i| read_u64(callbacks + 8 * i).unwrap_or(0) != 0).count() } else { 0 };
+    Ok(Some(format!("TLS directory: {} bytes of template + {} zero fill, slot {idx}, {cbs} callbacks", end - start, zero)))
+}
+
+/// The first time a thread runs guest code: give it its static TLS block and run the TLS callbacks
+/// (`reason` 1 for the main thread at process start, 2 for every other thread). `rsp` is a guest stack
+/// pointer with free stack below it.
+/// While a non-main thread runs guest code its TEB points at a larger array that includes the image's slot;
+/// `thread_leave` puts the loader's own array back when the outermost guest call returns, so the loader
+/// frees what it allocated at thread exit.
+pub fn thread_enter(rsp: u64, reason: u64) {
+    let Some(t) = TLS.get() else { return };
+    let th = unsafe { &mut *rt::rfp_th() };
+    th.depth += 1;
+    if th.tls_done != 0 {
+        if th.depth == 1 {
+            unsafe { std::arch::asm!("mov gs:[0x58], {}", in(reg) th.tls_new) };
+        }
+        return;
+    }
+    th.tls_done = 1;
+    unsafe {
+        let heap = GetProcessHeap();
+        let size = (t.end - t.start + t.zero) as usize;
+        let raw = HeapAlloc(heap, 8, size + 64) as u64;
+        let blk = (raw + 63) & !63;
+        std::ptr::copy_nonoverlapping(t.start as *const u8, blk as *mut u8, (t.end - t.start) as usize);
+        let old: u64;
+        std::arch::asm!("mov {}, gs:[0x58]", out(reg) old);
+        let new = HeapAlloc(heap, 8, (t.idx as usize + 1) * 8) as *mut u64;
+        if old != 0 {
+            std::ptr::copy_nonoverlapping(old as *const u64, new, TLS_COPY);
+        }
+        *new.add(t.idx as usize) = blk;
+        th.tls_old = old;
+        th.tls_new = new as u64;
+        std::arch::asm!("mov gs:[0x58], {}", in(reg) new as u64);
+    }
+    if t.callbacks != 0 {
+        let mut i = 0;
+        while let Some(cb) = read_u64(t.callbacks + 8 * i).filter(|&x| x != 0) {
+            let mut r = CRegs::zeroed();
+            let sp = ((rsp.saturating_sub(0x400)) & !0xf) - 8;
+            unsafe { *(sp as *mut u64) = 0 };
+            r.gpr[RSP] = sp;
+            r.gpr[1] = t.base;
+            r.gpr[2] = reason;
+            run_guest(&mut r, cb, "TLS callback");
+            i += 1;
+        }
+    }
+}
+
+pub fn thread_leave(main: bool) {
+    if TLS.get().is_none() {
+        return;
+    }
+    let th = unsafe { &mut *rt::rfp_th() };
+    th.depth = th.depth.saturating_sub(1);
+    if th.depth == 0 && th.tls_done != 0 && !main {
+        unsafe { std::arch::asm!("mov gs:[0x58], {}", in(reg) th.tls_old) };
+    }
 }

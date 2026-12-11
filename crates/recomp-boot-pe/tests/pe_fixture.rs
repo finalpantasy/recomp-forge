@@ -83,6 +83,35 @@ fn ok(cmd: &mut Command) -> std::process::Output {
     out
 }
 
+/// cfg (twice: the second run seeds what `recomp-boot-pe pads` finds: landing pads, funclets, code after no-return
+/// calls), lift to C shards, compile without inlining or sibling calls (one lifted C frame per guest call, which the
+/// exception landing relies on) and link with hooks.c.
+fn recompile(cc: &Path, cfg: &Path, lift: &Path, exe: &Path, dir: &Path) -> PathBuf {
+    let boot = env!("CARGO_BIN_EXE_recomp-boot-pe");
+    let program0 = dir.join("program0.json");
+    ok(Command::new(cfg).arg(exe).arg("--scan-gaps").arg("-o").arg(&program0));
+    let pads = ok(Command::new(boot).arg("pads").arg(exe).arg("--program").arg(&program0));
+    let manifest = dir.join("pe.manifest");
+    std::fs::write(&manifest, &pads.stdout).unwrap();
+    let program = dir.join("program.json");
+    ok(Command::new(cfg).arg(exe).arg("--scan-gaps").arg("--manifest").arg(&manifest).arg("-o").arg(&program));
+    let hooks = Path::new(env!("CARGO_MANIFEST_DIR")).join("c/hooks.c");
+    let out = dir.join("lifted");
+    let csrc = out.join("c");
+    ok(Command::new(lift).arg(exe).arg("--program").arg(&program).arg("-o").arg(&csrc).args(["--shards", "4"]));
+    let mut objs = Vec::new();
+    let mut units: Vec<PathBuf> = std::fs::read_dir(&csrc).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "c")).collect();
+    units.push(hooks);
+    for u in &units {
+        let o = csrc.join(format!("{}.o", u.file_stem().unwrap().to_string_lossy()));
+        ok(Command::new(cc).args(["-O1", "-w", "-fno-inline", "-fno-optimize-sibling-calls", "-c"]).arg("-I").arg(&csrc).arg(u).arg("-o").arg(&o));
+        objs.push(o);
+    }
+    let lib = out.join("lifted.dll");
+    ok(Command::new(cc).args(["-shared", "-Wl,--exclude-all-symbols"]).args(&objs).arg("-o").arg(&lib));
+    lib
+}
+
 #[test]
 fn win32_program_runs_recompiled_like_native() {
     let Some(cc) = llvm_mingw() else {
@@ -104,27 +133,12 @@ fn win32_program_runs_recompiled_like_native() {
     let native = run(Command::new(&exe).arg("hello world"));
     assert_eq!(native.status.code(), Some(7), "native run: {}", String::from_utf8_lossy(&native.stderr));
 
-    let program = dir.join("program.json");
-    ok(Command::new(&cfg).arg(&exe).arg("--scan-gaps").arg("-o").arg(&program));
-    let hooks = Path::new(env!("CARGO_MANIFEST_DIR")).join("c/hooks.c");
-    let out = dir.join("lifted");
-    let csrc = out.join("c");
-    ok(Command::new(&lift).arg(&exe).arg("--program").arg(&program).arg("-o").arg(&csrc).args(["--shards", "4"]));
-    let mut objs = Vec::new();
-    let mut units: Vec<PathBuf> = std::fs::read_dir(&csrc).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "c")).collect();
-    units.push(hooks);
-    for u in &units {
-        let o = csrc.join(format!("{}.o", u.file_stem().unwrap().to_string_lossy()));
-        ok(Command::new(&cc).args(["-O1", "-w", "-c"]).arg("-I").arg(&csrc).arg(u).arg("-o").arg(&o));
-        objs.push(o);
-    }
-    ok(Command::new(&cc).args(["-shared", "-Wl,--exclude-all-symbols"]).args(&objs).arg("-o").arg(out.join("lifted.dll")));
-
+    let lib = recompile(&cc, &cfg, &lift, &exe, &dir);
     let rec = run(Command::new(env!("CARGO_BIN_EXE_recomp-boot-pe"))
         .arg("run")
         .arg(&exe)
         .arg("--lib")
-        .arg(out.join("lifted.dll"))
+        .arg(&lib)
         .args(["--seconds", "60", "--", "hello world"]));
     let (ns, rs) = (String::from_utf8_lossy(&native.stdout), String::from_utf8_lossy(&rec.stdout));
     let err = String::from_utf8_lossy(&rec.stderr);
@@ -133,6 +147,134 @@ fn win32_program_runs_recompiled_like_native() {
     assert_eq!(ns, rs, "recompiled stdout differs from native");
     assert_eq!(rec.status.code(), Some(7), "recompiled exit code");
     assert!(err.contains("override: ") && err.contains("guest exit via exit, code 7"), "loader report");
+}
+
+/// C++ exceptions (destructors, catch), `__try/__except/__finally`, setjmp/longjmp, static TLS with a TLS callback and a
+/// second thread.
+const CXX_SRC: &str = r#"
+#include <windows.h>
+#include <stdio.h>
+#include <setjmp.h>
+#include <stdexcept>
+#include <string>
+
+struct Guard {
+    const char *n;
+    explicit Guard(const char *n) : n(n) { printf("ctor %s\n", n); }
+    ~Guard() { printf("dtor %s\n", n); }
+};
+static int thrower(int x) {
+    Guard g("thrower");
+    if (x > 2) throw std::runtime_error("too big");
+    return x;
+}
+static int mid(int x) {
+    Guard g("mid");
+    return thrower(x) + 1;
+}
+static int cxx_test(int x) {
+    try {
+        return mid(x);
+    } catch (const std::runtime_error &e) {
+        printf("caught %s\n", e.what());
+        return -1;
+    }
+}
+static int seh_test(int mode) {
+    int r = 0;
+    __try {
+        __try {
+            if (mode == 1) RaiseException(0xE0001234, 0, 0, NULL);
+            r = 10;
+        } __finally {
+            printf("finally mode %d\n", mode);
+        }
+    } __except (GetExceptionCode() == 0xE0001234 ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        r = 20;
+    }
+    return r;
+}
+static jmp_buf jb;
+static void jumper(int v) { longjmp(jb, v); }
+static int jmp_test() {
+    int v = setjmp(jb);
+    if (v == 0) { jumper(7); return -1; }
+    return v;
+}
+__thread int tls_counter = 5;
+static int tls_cb_calls;
+extern "C" void NTAPI my_tls_cb(PVOID, DWORD reason, PVOID) { if (reason == DLL_PROCESS_ATTACH) tls_cb_calls += 100; if (reason == DLL_THREAD_ATTACH) tls_cb_calls += 1; }
+extern "C" {
+__attribute__((section(".CRT$XLB"), used)) PIMAGE_TLS_CALLBACK my_tls_cb_ptr = my_tls_cb;
+}
+static DWORD WINAPI worker(LPVOID) { tls_counter += 1000; return tls_counter; }
+int main() {
+    printf("cxx %d %d\n", cxx_test(1), cxx_test(5));
+    printf("seh %d %d\n", seh_test(0), seh_test(1));
+    printf("jmp %d\n", jmp_test());
+    tls_counter += 1;
+    HANDLE t = CreateThread(NULL, 0, worker, NULL, 0, NULL);
+    WaitForSingleObject(t, INFINITE);
+    DWORD code = 0; GetExitCodeThread(t, &code); CloseHandle(t);
+    printf("tls main %d worker %lu cb %d\n", tls_counter, (unsigned long)code, tls_cb_calls);
+    fflush(stdout);
+    return 3;
+}
+"#;
+
+/// Build CXX_SRC (dynamic libc++: the throw runs in the host's libunwind over guest frames; static: the whole
+/// unwinder is lifted guest code), run it native and recompiled, compare stdout and exit code.
+fn cxx_case(static_link: bool) {
+    let Some(cc) = llvm_mingw() else {
+        eprintln!("SKIP: llvm-mingw not found (set LLVM_MINGW)");
+        return;
+    };
+    let (Some(cfg), Some(lift)) = (tool("RECOMP_CFG", "recomp-cfg"), tool("RECOMP_LIFT", "recomp-lift")) else {
+        eprintln!("SKIP: recomp-cfg / recomp-lift not built");
+        return;
+    };
+    let tag = if static_link { "cxx_static" } else { "cxx_dynamic" };
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(tag);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("fixture.cpp");
+    std::fs::write(&src, CXX_SRC).unwrap();
+    let exe = dir.join("fixture.exe");
+    let cxx = cc.with_file_name("x86_64-w64-mingw32-clang++.exe");
+    let mut cmd = Command::new(&cxx);
+    cmd.args(["-O1", "-fms-extensions", "-o"]).arg(&exe).arg(&src);
+    if static_link {
+        cmd.arg("-static");
+    }
+    ok(&mut cmd);
+    if !static_link {
+        let rt = cc.parent().unwrap().parent().unwrap().join("x86_64-w64-mingw32/bin");
+        for d in ["libc++.dll", "libunwind.dll"] {
+            std::fs::copy(rt.join(d), dir.join(d)).unwrap();
+        }
+    }
+    let native = run(&mut Command::new(&exe));
+    assert_eq!(native.status.code(), Some(3), "native run: {}", String::from_utf8_lossy(&native.stderr));
+    let ns = String::from_utf8_lossy(&native.stdout).into_owned();
+    assert!(ns.contains("caught too big") && ns.contains("seh 10 20") && ns.contains("jmp 7") && ns.contains("tls main 6 worker 1005 cb 101"), "native output unexpected: {ns}");
+
+    let lib = recompile(&cc, &cfg, &lift, &exe, &dir);
+    let rec = run(Command::new(env!("CARGO_BIN_EXE_recomp-boot-pe")).arg("run").arg(&exe).arg("--lib").arg(&lib).args(["--seconds", "120"]));
+    let rs = String::from_utf8_lossy(&rec.stdout);
+    let err = String::from_utf8_lossy(&rec.stderr);
+    eprintln!("native stdout:\n{ns}\nrecompiled stdout:\n{rs}\nloader stderr:\n{err}");
+    assert_eq!(ns, rs, "recompiled stdout differs from native");
+    assert_eq!(rec.status.code(), Some(3), "recompiled exit code");
+}
+
+#[test]
+fn cxx_exceptions_seh_setjmp_tls_dynamic_runtime() {
+    cxx_case(false);
+}
+
+#[test]
+fn cxx_exceptions_seh_setjmp_tls_static_runtime() {
+    cxx_case(true);
 }
 
 #[test]

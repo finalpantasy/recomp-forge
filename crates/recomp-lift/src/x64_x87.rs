@@ -1,6 +1,6 @@
 //! x87 subset for the x86-64 frontend: FLD (m32, m64, ST(i)), FLD1, FLDZ, FST/FSTP (m32, m64,
 //! ST(i)), FXCH, FNSTSW (ax, m16), FPREM, FUCOMI/FUCOMIP/FCOMI/FCOMIP, FISTP and FISTTP
-//! (m16, m32, m64). Semantics from the Intel SDM vol. 1 ch. 8 and vol. 2.
+//! (m16, m32, m64), FNINIT and FNCLEX. Semantics from the Intel SDM vol. 1 ch. 8 and vol. 2.
 //!
 //! Model: the register stack is eight IR registers in logical order ([`X87_ST0`] + i is ST(i)),
 //! so a push or pop moves all eight and no TOP-relative indexing is needed; TOP itself is kept
@@ -151,6 +151,21 @@ impl Xb {
         let z = Val::C(0);
         let mem = |i: u32| ins.op_count() > i && ins.op_kind(i) == OpKind::Memory;
         match mn {
+            // FNINIT: empty stack, TOP 0, status word 0 (the control word is assumed constant)
+            M::Fninit | M::Finit => {
+                for i in 0..8u8 {
+                    self.wr(X87_ST0 + i, z);
+                }
+                self.wr(X87_TOP, z);
+                self.wr(X87_SW, z);
+            }
+            // FNCLEX: clear exception flags, stack fault, error summary and busy (bits 0-7, 15);
+            // only C0-C3 are modelled, so those bits are already clear
+            M::Fnclex | M::Fclex => {
+                let sw = self.rd(X87_SW);
+                let sw = self.and(sw, !0x80ffu64);
+                self.wr(X87_SW, sw);
+            }
             M::Fld => {
                 let v = if mem(0) {
                     let a = self.ea(ins)?;
