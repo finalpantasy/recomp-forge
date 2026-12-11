@@ -127,6 +127,9 @@ fn sem_wait(rt: &Runtime, sem: u64, block: bool) -> u64 {
     }
 }
 
+/// Payload of the unwind that `pthread_exit` starts; the thread entry catches it.
+pub struct ThreadExit(pub u64);
+
 pub fn lookup(name: &str) -> Option<HostFn> {
     let f: HostFn = match name {
         "pthread_mutex_init" => |rt, r| {
@@ -206,7 +209,13 @@ pub fn lookup(name: &str) -> Option<HostFn> {
             t.gpr[RDI] = arg;
             let rt2 = rt.clone();
             let h = std::thread::spawn(move || {
-                rt2.call(&mut t, start)
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt2.call(&mut t, start))) {
+                    Ok(v) => v,
+                    Err(p) => match p.downcast::<ThreadExit>() {
+                        Ok(e) => e.0,
+                        Err(p) => std::panic::resume_unwind(p),
+                    },
+                }
             });
             rt.threads.lock().unwrap().insert(tp, h);
             rt.mem.write_u64(out, tp);

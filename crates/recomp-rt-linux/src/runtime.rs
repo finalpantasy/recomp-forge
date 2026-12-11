@@ -142,6 +142,7 @@ pub struct Runtime {
     pub keys: Mutex<(u32, HashMap<(u64, u32), u64>)>,
     pub futex: (Mutex<HashMap<u64, u64>>, Condvar),
     pub atexit: Mutex<Vec<(u64, u64)>>,
+    pub x: crate::state::Extra,
     pub thread_stack: u64,
     pub main_stack: u64,
 }
@@ -185,6 +186,7 @@ impl Runtime {
             keys: Mutex::new((1, HashMap::new())),
             futex: (Mutex::new(HashMap::new()), Condvar::new()),
             atexit: Mutex::new(Vec::new()),
+            x: Default::default(),
             thread_stack: cfg.thread_stack,
             main_stack: cfg.main_stack,
         }))

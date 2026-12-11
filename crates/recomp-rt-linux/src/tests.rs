@@ -37,7 +37,7 @@ fn build_elf() -> Vec<u8> {
     f
 }
 
-fn rt_with(path_map: PathMap) -> (Arc<Runtime>, Regs) {
+pub(crate) fn rt_with(path_map: PathMap) -> (Arc<Runtime>, Regs) {
     let file = build_elf();
     let img = ElfImage::parse(&file).unwrap();
     let cfg = Config { arena_len: 256 << 20, path_map, ..Default::default() };
@@ -47,7 +47,7 @@ fn rt_with(path_map: PathMap) -> (Arc<Runtime>, Regs) {
 }
 
 /// What lifted code does for `call name`: load the SysV argument registers, call the stub address.
-fn imp(rt: &Arc<Runtime>, r: &mut Regs, name: &str, args: &[u64]) -> u64 {
+pub(crate) fn imp(rt: &Arc<Runtime>, r: &mut Regs, name: &str, args: &[u64]) -> u64 {
     for (i, a) in args.iter().enumerate() {
         r.gpr[ARG_REGS[i]] = *a;
     }

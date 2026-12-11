@@ -136,24 +136,21 @@ pub fn sys_lseek(rt: &Runtime, fd: i32, off: i64, whence: u64) -> i64 {
 
 /// struct stat (x86-64): st_nlink @16, st_mode @24, st_size @48, st_blksize @56.
 pub fn sys_fstat(rt: &Runtime, fd: i32, out: u64) -> i64 {
-    let (mode, size) = if (0..3).contains(&fd) {
-        (0o020620u32, 0u64)
-    } else {
-        let t = rt.files.lock().unwrap();
-        let Some(f) = t.open.get(&fd) else { return -EBADF };
-        match f.metadata() {
-            Ok(m) => (0o100644u32, m.len()),
-            Err(e) => return -io_err(&e),
+    if (0..3).contains(&fd) {
+        if !rt.mem.write(out, &[0u8; 144]) {
+            return -EFAULT;
         }
-    };
-    if !rt.mem.write(out, &[0u8; 144]) {
-        return -EFAULT;
+        rt.mem.write_u64(out + 16, 1);
+        rt.mem.write_u32(out + 24, 0o020620);
+        rt.mem.write_u64(out + 56, 4096);
+        return 0;
     }
-    rt.mem.write_u64(out + 16, 1);
-    rt.mem.write_u32(out + 24, mode);
-    rt.mem.write_u64(out + 48, size);
-    rt.mem.write_u64(out + 56, 4096);
-    0
+    let t = rt.files.lock().unwrap();
+    let Some(f) = t.open.get(&fd) else { return -EBADF };
+    match f.metadata() {
+        Ok(m) => crate::sysx::fill_stat(rt, out, &m),
+        Err(e) => -io_err(&e),
+    }
 }
 
 pub fn sys_mmap(rt: &Runtime, len: u64, flags: u64, fd: i32, off: u64) -> i64 {
@@ -161,7 +158,7 @@ pub fn sys_mmap(rt: &Runtime, len: u64, flags: u64, fd: i32, off: u64) -> i64 {
         return -EINVAL;
     }
     let len = align_up(len, PAGE);
-    let Some(a) = rt.mem.arena_alloc(len, PAGE) else { return -ENOMEM };
+    let Some(a) = crate::sysx::map_alloc(rt, len) else { return -ENOMEM };
     if flags & 0x20 == 0 {
         // file-backed: copy the bytes in (private mapping semantics)
         let mut t = rt.files.lock().unwrap();
@@ -255,13 +252,14 @@ pub fn sys(rt: &Arc<Runtime>, regs: &mut Regs, nr: u64, a: [u64; 6]) -> i64 {
         2 => sys_open(rt, a[0], a[1], a[2]),
         257 => sys_open(rt, a[1], a[2], a[3]), // openat (dirfd ignored)
         3 => sys_close(rt, a[0] as i32),
-        4 | 6 => -ENOENT, // stat, lstat: no path mapping use yet
+        4 | 6 => crate::sysx::sys_stat(rt, a[0], a[1]),
+        262 => crate::sysx::sys_stat(rt, a[1], a[2]), // newfstatat (dirfd ignored)
         5 => sys_fstat(rt, a[0] as i32, a[1]),
         8 => sys_lseek(rt, a[0] as i32, a[1] as i64, a[2]),
         9 => sys_mmap(rt, a[1], a[3], a[4] as i32, a[5]),
         10 | 28 => 0, // mprotect, madvise
-        11 => 0,      // munmap: address space is never reused
-        12 => -ENOMEM, // brk: libc falls back to mmap
+        11 => crate::sysx::sys_munmap(rt, a[0], a[1]),
+        12 => crate::sysx::sys_brk(rt, a[0]),
         13 | 14 | 131 => 0, // rt_sigaction, rt_sigprocmask, sigaltstack
         16 => -ENOTTY,
         20 => {
